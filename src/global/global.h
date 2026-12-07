@@ -1,0 +1,38 @@
+#pragma once
+
+#include <Arduino.h>
+
+// 各タスクが通知先として使うハンドル。
+extern TaskHandle_t ledTaskHandle;
+extern TaskHandle_t wifiTaskHandle;
+extern TaskHandle_t httpTaskHandle;
+extern TaskHandle_t stackCheckHandle;
+extern TaskHandle_t playerTaskHandle;
+extern TaskHandle_t microTaskHandle;
+
+// 各ボタンで共通のチャタリング防止間隔。
+constexpr unsigned long debounceInterval = 500;
+
+// LED タスクへ渡す表示状態。
+enum LedStatus : uint32_t {
+  HTTP_WAITING,
+  LED_PLAYING,
+  HTTP_WARNING,
+  HTTP_FAILED,
+  LED_RECORDING,
+  LED_OFF
+};
+
+enum class AudioState : uint8_t {
+  IDLE,
+  HTTP,
+  RECORDING,
+  PLAYING
+};
+
+// ボタン割り込みと各タスクが共有する処理状態。
+extern AudioState audioState;
+extern portMUX_TYPE audioStateMux;
+
+void setAudioState(AudioState state);
+void notifyToLed(LedStatus status);
