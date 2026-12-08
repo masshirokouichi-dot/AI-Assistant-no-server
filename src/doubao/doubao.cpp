@@ -248,7 +248,7 @@ void makeRequestId(char (&id)[37]) {
            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
 }
 
-bool decodeAudio(const char* encoded, PcmStream& player) {
+bool decodeAudio(const char* encoded, PcmStream& player, PcmReplayBuffer& replay) {
   constexpr size_t encodedBlock = 2048;
   unsigned char pcm[encodedBlock / 4 * 3];
   size_t remaining = strlen(encoded);
@@ -260,13 +260,15 @@ bool decodeAudio(const char* encoded, PcmStream& player) {
         !player.write(pcm, decoded)) {
       return false;
     }
+    // 音声を再生キューへ渡してから、再生前の PCM を PSRAM に保存する。
+    replay.append(pcm, decoded);
     encoded += count;
     remaining -= count;
   }
   return true;
 }
 
-bool playTtsResponse(HttpsPost& post, PcmStream& player) {
+bool playTtsResponse(HttpsPost& post, PcmStream& player, PcmReplayBuffer& replay) {
   PsramBuffer record(static_cast<char*>(ps_malloc(maxTtsEvent)), &free);
   if (!record) {
     Serial.println("Could not allocate TTS JSON buffer.");
@@ -308,7 +310,7 @@ bool playTtsResponse(HttpsPost& post, PcmStream& player) {
       // イベントごとに Base64 を解き、応答全体を待たず、再生タスクへ渡す。
       const char* data = json["data"] | "";
       if (*data) {
-        if (!decodeAudio(data, player)) {
+        if (!decodeAudio(data, player, replay)) {
           Serial.println("Invalid TTS audio or playback queue timeout.");
           return false;
         }
@@ -387,7 +389,7 @@ bool requestDoubaoReply(const uint8_t* jpeg, size_t jpegSize, const int16_t* pcm
   return true;
 }
 
-bool streamDoubaoSpeech(const String& text) {
+bool streamDoubaoSpeech(const String& text, PcmReplayBuffer& replay) {
   JsonDocument request;
   auto params = request["req_params"];
   params["text"] = text;
@@ -415,7 +417,14 @@ bool streamDoubaoSpeech(const String& text) {
     return false;
   }
 
+  // 新しい合成音声を受信するときだけ、前回分のキャッシュを解放する。
+  replay.clear();
   PcmStream player;
-  const bool complete = playTtsResponse(post, player);
-  return player.finish(complete);
+  const bool complete = playTtsResponse(post, player, replay);
+  const bool played = player.finish(complete);
+  // 途中で切れた応答や再生に失敗した音声は残さない。
+  if (!played) {
+    replay.clear();
+  }
+  return played;
 }

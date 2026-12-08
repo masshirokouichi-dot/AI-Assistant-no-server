@@ -11,4 +11,5 @@ struct DoubaoReply {
 bool requestDoubaoReply(const uint8_t* jpeg, size_t jpegSize, const int16_t* pcm,
                         size_t pcmSize, const String& previousId, DoubaoReply& reply,
                         bool& previousIdInvalid);
-bool streamDoubaoSpeech(const String& text);
+class PcmReplayBuffer;
+bool streamDoubaoSpeech(const String& text, PcmReplayBuffer& replay);

@@ -6,7 +6,7 @@
 #include "secrets.example.h"
 #endif
 
-constexpr char firmwareVersion[] = "1.3.0";
+constexpr char firmwareVersion[] = "1.3.1";
 
 // 元の ESP32-S3 配線に合わせる。
 constexpr int stackCheckButtonPin = 45;

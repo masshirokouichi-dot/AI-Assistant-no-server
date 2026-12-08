@@ -4,10 +4,10 @@
 #include "../doubao/doubao.h"
 #include "../global/global.h"
 #include "../microTask/microTask.h"
+#include "../playerTask/playerTask.h"
 
 #include <Preferences.h>
 #include <WiFi.h>
-#include <utility>
 
 namespace {
 // 問いかけと再生の通知を同じタスクで処理する。
@@ -67,7 +67,7 @@ void saveConversation(Preferences& nvs, const String& id) {
   }
 }
 
-bool askDoubao(Preferences& nvs, bool persistent, String& previousId, String& lastAnswer) {
+bool askDoubao(Preferences& nvs, bool persistent, String& previousId, PcmReplayBuffer& replayAudio) {
   // 撮影と録音を行うターンでは、撮影に成功したときだけ録音へ進む。
   if (!cameraInit()) {
     return false;
@@ -141,11 +141,10 @@ bool askDoubao(Preferences& nvs, bool persistent, String& previousId, String& la
   if (persistent) {
     saveConversation(nvs, previousId);
   }
-  lastAnswer = std::move(reply.text);
   // 音声合成を始める前に、TTS へ送る回答テキストを表示する。
   Serial.println("Doubao reply received. Sending text to TTS...");
-  Serial.println(lastAnswer);
-  return streamDoubaoSpeech(lastAnswer);
+  Serial.println(reply.text);
+  return streamDoubaoSpeech(reply.text, replayAudio);
 }
 }
 
@@ -163,7 +162,8 @@ void httpTask(void*) {
   Preferences nvs;
   const bool persistent = nvs.begin("doubao", false);
   String previousId;
-  String lastAnswer;
+  // 再生ボタンで使う直前の合成音声を保持する。
+  PcmReplayBuffer replayAudio;
   if (persistent) {
     loadConversation(nvs, previousId);
   }
@@ -173,18 +173,13 @@ void httpTask(void*) {
     xTaskNotifyWait(0, UINT32_MAX, &command, portMAX_DELAY);
     const bool replay = command == replayCommand;
     bool success = false;
-    if (WiFi.status() != WL_CONNECTED) {
-      Serial.println("Wi-Fi is not connected.");
-    } else if (!replay) {
-      success = askDoubao(nvs, persistent, previousId, lastAnswer);
-    } else if (!doubaoTtsApiKey[0]) {
-      Serial.println("Configure the Doubao TTS API key in secrets.h.");
-    } else if (!lastAnswer.length()) {
-      Serial.println("No reply to replay yet.");
+    if (replay) {
+      // 再生ボタンは Wi-Fi の状態にかかわらず PSRAM から音声を読み出す。
+      success = replayAudio.play();
+    } else if (WiFi.status() == WL_CONNECTED) {
+      success = askDoubao(nvs, persistent, previousId, replayAudio);
     } else {
-      notifyToLed(HTTP_WAITING);
-      // 再生ボタンは前回のテキストだけを再合成し、対話履歴にターンを追加しない。
-      success = streamDoubaoSpeech(lastAnswer);
+      Serial.println("Wi-Fi is not connected.");
     }
     // 成功時は再生タスクの終了通知を受け取ってから消灯する。
     // エラー時の赤色表示は LED タスク側のタイマーで終了する。
