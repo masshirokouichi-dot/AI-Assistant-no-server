@@ -15,7 +15,8 @@ constexpr unsigned long debounceInterval = 500;
 
 // LED タスクへ渡す表示状態。
 enum LedStatus : uint32_t {
-  HTTP_WAITING,
+  // 通知値 0 は表示状態を変えずに LED タスクを起こすときに使う。
+  HTTP_WAITING = 1,
   LED_PLAYING,
   HTTP_WARNING,
   HTTP_FAILED,

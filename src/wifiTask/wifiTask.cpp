@@ -1,4 +1,5 @@
 #include "wifiTask.h"
+#include "../ledTask/ledTask.h"
 
 #include <Preferences.h>
 #include <WebServer.h>
@@ -68,9 +69,9 @@ enum class SetupState {
 };
 
 void sendSetupPage(WebServer& server, SetupState state, int status = 200) {
-  String page = R"HTML(<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+  String page = R"HTML(<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Wi-Fi 配网</title>
+<title>Wi-Fi 設定</title>
 <style>
 body{font:1rem system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem}
 label{display:block;margin-top:1rem}input,button{box-sizing:border-box;width:100%;font:inherit;padding:.65rem}
@@ -80,31 +81,31 @@ button{margin-top:1.25rem}p{line-height:1.5}
     // 送信後は GET で状態を確認し、フォームを再送信しない。
     page += R"HTML(<meta http-equiv="refresh" content="1;url=/">)HTML";
   }
-  page += "</head><body><h1>Wi-Fi 配网</h1>";
+  page += "</head><body><h1>Wi-Fi 設定</h1>";
   switch (state) {
     case SetupState::invalidInput:
-      page += "<p>请检查 Wi-Fi 名称和密码的长度。</p>";
+      page += "<p>SSID とパスワードの長さを確認してください。</p>";
       break;
     case SetupState::connecting:
-      page += "<p>正在连接 Wi-Fi，请稍候。</p>";
+      page += "<p>Wi-Fi に接続しています。しばらくお待ちください。</p>";
       break;
     case SetupState::connectionFailed:
-      page += "<p>连接失败，请检查 Wi-Fi 名称和密码后重试。</p>";
+      page += "<p>Wi-Fi に接続できませんでした。SSID とパスワードを確認して、もう一度お試しください。</p>";
       break;
     case SetupState::storageFailed:
-      page += "<p>无法保存 Wi-Fi 配置，请重试。</p>";
+      page += "<p>Wi-Fi 設定を保存できませんでした。もう一度お試しください。</p>";
       break;
     case SetupState::connected:
-      page += "<p>Wi-Fi 已连接，配网热点即将关闭。</p>";
+      page += "<p>Wi-Fi に接続しました。設定用アクセスポイントはまもなく停止します。</p>";
       break;
     case SetupState::ready:
       break;
   }
   if (state != SetupState::connecting && state != SetupState::connected) {
     page += R"HTML(<form method="post" action="/wifi">
-<label>Wi-Fi 名称<input name="ssid" maxlength="32" required></label>
-<label>Wi-Fi 密码<input name="password" type="password" maxlength="64"></label>
-<button type="submit">连接</button></form>)HTML";
+<label>Wi-Fi 名（SSID）<input name="ssid" maxlength="32" required></label>
+<label>Wi-Fi パスワード<input name="password" type="password" maxlength="64"></label>
+<button type="submit">接続</button></form>)HTML";
   }
   page += "</body></html>";
   // 更新時は常に現在の接続状態を返す。
@@ -121,7 +122,8 @@ bool connectSavedWifi(Preferences& settings, SetupButton& button) {
     return false;
   }
 
-  // 保存済みの接続先が使えないときは、起動時に再設定できるようにする。
+  // 保存済みの Wi-Fi への接続を待つ間は、赤色で点滅する。
+  setWifiLedState(WifiLedState::connecting);
   WiFi.mode(WIFI_STA);
   WiFi.begin(saved.ssid, saved.password);
   const unsigned long startedAt = millis();
@@ -149,6 +151,8 @@ bool provisionWifi(Preferences& settings) {
     return false;
   }
 
+  // AP が起動してから設定中の表示を開始する。
+  setWifiLedState(WifiLedState::provisioning);
   const IPAddress setupIp = WiFi.softAPIP();
   Serial.printf("Wi-Fi setup hotspot: %s\n", setupSsid);
   Serial.print("Wi-Fi setup page: http://");
@@ -241,6 +245,7 @@ void waitForReconfiguration(SetupButton& button) {
   // Wi-Fi の接続状態を通知しながら BOOT を監視する。
   while (!button.triggered()) {
     const bool online = WiFi.status() == WL_CONNECTED;
+    setWifiLedState(online ? WifiLedState::normal : WifiLedState::connecting);
     if (online && !connected) {
       Serial.print("Wi-Fi connected: ");
       Serial.println(WiFi.localIP());
@@ -266,5 +271,7 @@ void wifiTask(void*) {
     reconfigure = true;
   }
 
+  // 接続処理を終了したら Wi-Fi の点滅を解除する。
+  setWifiLedState(WifiLedState::normal);
   vTaskDelete(nullptr);
 }

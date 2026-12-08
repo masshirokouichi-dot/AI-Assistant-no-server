@@ -142,6 +142,9 @@ bool askDoubao(Preferences& nvs, bool persistent, String& previousId, String& la
     saveConversation(nvs, previousId);
   }
   lastAnswer = std::move(reply.text);
+  // 音声合成を始める前に、TTS へ送る回答テキストを表示する。
+  Serial.println("Doubao reply received. Sending text to TTS...");
+  Serial.println(lastAnswer);
   return streamDoubaoSpeech(lastAnswer);
 }
 }
