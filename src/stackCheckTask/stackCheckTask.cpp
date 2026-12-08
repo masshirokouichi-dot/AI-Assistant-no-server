@@ -26,5 +26,8 @@ void stackCheckTask(void*) {
                   (unsigned)uxTaskGetStackHighWaterMark(playerTaskHandle));
     Serial.printf("Heap free: %u bytes, PSRAM free: %u bytes\n",
                   (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
+    Serial.printf("Heap min free: %u bytes, PSRAM min free: %u bytes\n",
+                  (unsigned)ESP.getMinFreeHeap(),
+                  (unsigned)ESP.getMinFreePsram());        
   }
 }

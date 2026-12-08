@@ -16,3 +16,24 @@ class PcmStream {
   uint8_t buffer[blockSize];
   size_t used = 0;
 };
+
+// 起動中に最後の合成音声を PSRAM に保持し、同じ再生キューへ送り直す。
+class PcmReplayBuffer {
+ public:
+  PcmReplayBuffer() = default;
+  ~PcmReplayBuffer();
+
+  // PSRAM のブロック列は一つのタスクだけが所有する。
+  PcmReplayBuffer(const PcmReplayBuffer&) = delete;
+  PcmReplayBuffer& operator=(const PcmReplayBuffer&) = delete;
+
+  void clear();
+  void append(const uint8_t* data, size_t size);
+  bool play() const;
+
+ private:
+  struct Chunk;
+  Chunk* first = nullptr;
+  Chunk* last = nullptr;
+  bool accepting = true;
+};

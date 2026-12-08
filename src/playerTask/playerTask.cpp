@@ -5,8 +5,10 @@
 #include <ESP_I2S.h>
 #include <algorithm>
 #include <driver/i2s_common.h>
+#include <esp_heap_caps.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
+#include <new>
 
 namespace {
 // ネットワーク受信と I2S の間で受け渡す PCM のブロックサイズ。
@@ -95,6 +97,87 @@ bool PcmStream::finish(bool complete) {
   xQueueSend(audioQueue, &end, portMAX_DELAY);
   xSemaphoreTake(playbackDone, portMAX_DELAY);
   return complete && playbackOk;
+}
+
+// PSRAM を固定サイズのブロックで追加し、受信中の全体コピーを避ける。
+struct PcmReplayBuffer::Chunk {
+  Chunk* next;
+  size_t used;
+  uint8_t data[16 * 1024];
+};
+
+PcmReplayBuffer::~PcmReplayBuffer() {
+  clear();
+}
+
+void PcmReplayBuffer::clear() {
+  // キャッシュを破棄して、次の応答を保存できるようにする。
+  while (first) {
+    Chunk* next = first->next;
+    free(first);
+    first = next;
+  }
+  last = nullptr;
+  accepting = true;
+}
+
+void PcmReplayBuffer::append(const uint8_t* data, size_t size) {
+  // 保存に失敗した回も、音声の受信と再生は続ける。
+  if (!accepting) {
+    return;
+  }
+
+  while (size > 0) {
+    if (!last || last->used == sizeof(last->data)) {
+      // 次の撮影・録音や TTS の JSON 解析用に連続した空き領域を残す。
+      constexpr size_t psramReserveBytes = 1536 * 1024;
+      constexpr uint32_t psramCaps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+      void* memory = nullptr;
+      if (heap_caps_get_largest_free_block(psramCaps) >= psramReserveBytes + sizeof(Chunk)) {
+        memory = ps_malloc(sizeof(Chunk));
+      }
+      if (!memory) {
+        clear();
+        accepting = false;
+        Serial.println("Not enough PSRAM to cache TTS audio.");
+        return;
+      }
+
+      // 音声領域は受信した分だけ書き込み、空き部分の初期化を省く。
+      auto* chunk = new (memory) Chunk;
+      chunk->next = nullptr;
+      chunk->used = 0;
+      if (last) {
+        last->next = chunk;
+      } else {
+        first = chunk;
+      }
+      last = chunk;
+    }
+
+    const size_t count = std::min(size, sizeof(last->data) - last->used);
+    memcpy(last->data + last->used, data, count);
+    last->used += count;
+    data += count;
+    size -= count;
+  }
+}
+
+bool PcmReplayBuffer::play() const {
+  if (!first) {
+    Serial.println("No cached reply to replay.");
+    return false;
+  }
+
+  Serial.println("Playing cached TTS audio.");
+  // 受信時と同じ再生経路で音量を適用する。
+  PcmStream stream;
+  for (const Chunk* chunk = first; chunk; chunk = chunk->next) {
+    if (!stream.write(chunk->data, chunk->used)) {
+      return stream.finish(false);
+    }
+  }
+  return stream.finish(true);
 }
 
 void playerTask(void*) {
