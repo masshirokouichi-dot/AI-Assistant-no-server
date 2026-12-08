@@ -9,6 +9,7 @@
 
 void setup() {
   Serial.begin(115200);
+  Serial.printf("Firmware version: %s\n", firmwareVersion);
 
   if (!psramFound() || !playerInit() || !microInit()) {
     Serial.println("Startup failed: check PSRAM and I2S settings.");
@@ -21,7 +22,7 @@ void setup() {
       xTaskCreatePinnedToCore(microTask, "Microphone", 4096, nullptr, 3, &microTaskHandle, 1) != pdPASS ||
       xTaskCreatePinnedToCore(httpTask, "Doubao", 10240, nullptr, 2, &httpTaskHandle, 1) != pdPASS ||
       xTaskCreatePinnedToCore(stackCheckTask, "StackCheck", 3072, nullptr, 1, &stackCheckHandle, 1) != pdPASS ||
-      xTaskCreatePinnedToCore(wifiTask, "WiFi", 4096, nullptr, 3, &wifiTaskHandle, 0) != pdPASS) {
+      xTaskCreatePinnedToCore(wifiTask, "WiFi", 8192, nullptr, 3, &wifiTaskHandle, 0) != pdPASS) {
     Serial.println("Could not start all tasks.");
     return;
   }

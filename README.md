@@ -6,8 +6,16 @@ ESP32-S3 から Volcengine Ark（火山方舟）の Responses API と豆包（Do
 
 1. Arduino IDE で `AI_Assistant_no_server.ino` を開き、元のプロジェクトと同じ ESP32-S3 のボード設定を使用して PSRAM を有効にします。現在のビルド設定は ESP32S3 Dev Module、16 MB Flash、OPI PSRAM、USB CDC On Boot 有効です。
 2. Arduino-ESP32 3.3.11 と ArduinoJson 7.x をインストールします。
-3. プロジェクトディレクトリで `secrets.example.h` を `secrets.h` にコピーし、Wi-Fi の SSID とパスワード、2 種類の API キーを設定します。`doubaoApiKey` には `doubao-seed-2-1-lite-260915` を利用できる Ark の API キーを、`doubaoTtsApiKey` には `seed-tts-2.0` を利用できる豆包音声サービスの API キーを設定します。`secrets.h` は Git の追跡対象外です。
+3. プロジェクトディレクトリで `secrets.example.h` を `secrets.h` にコピーし、2 種類の API キーを設定します。`doubaoApiKey` には `doubao-seed-2-1-lite-260915` を利用できる Ark の API キーを、`doubaoTtsApiKey` には `seed-tts-2.0` を利用できる豆包音声サービスの API キーを設定します。`secrets.h` は Git の追跡対象外です。
 4. 書き込み後、シリアルモニターを 115200 bps で開きます。端末は Wi-Fi に接続すると、ESP32 のルート証明書バンドルで接続先を検証し、HTTPS で API を呼び出せる状態になります。
+
+## Wi-Fi の初期設定
+
+1. 初回起動時に ESP32 が `AI-Assistant-Setup` というアクセスポイントを開きます。スマートフォンまたは PC で選択し、パスワード `esp32setup` を入力します。
+2. ブラウザーで `http://192.168.4.1` を開き、接続先 Wi-Fi の SSID とパスワードを入力して「连接」を押します。
+3. ESP32 が接続先から IP アドレスを取得すると、Wi-Fi 設定を NVS に保存し、設定用アクセスポイントを閉じます。接続に失敗した場合は同じページから入力し直せます。
+
+次回の起動時は保存済みの Wi-Fi に接続します。起動時にその Wi-Fi へ接続できない場合は、設定用アクセスポイントを再開します。
 
 ## 使い方
 
