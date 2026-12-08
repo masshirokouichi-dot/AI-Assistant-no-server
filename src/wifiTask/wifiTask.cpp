@@ -12,6 +12,44 @@ constexpr unsigned long connectTimeoutMs = 15000;
 // AP を閉じる前にブラウザーが完了表示を取得する時間を設ける。
 constexpr unsigned long showSuccessMs = 3000;
 
+// BOOT は起動後に GPIO0 の入力として使う。
+constexpr int bootButtonPin = 0;
+constexpr unsigned long bootHoldMs = 3000;
+
+class SetupButton {
+ public:
+  bool triggered() {
+    // 一度離してから次の長押しを受け付ける。
+    if (digitalRead(bootButtonPin) == HIGH) {
+      armed = true;
+      pressing = false;
+      return false;
+    }
+    if (!armed) {
+      return false;
+    }
+
+    // 押し始めを記録し、短い押下では設定を開始しない。
+    const unsigned long now = millis();
+    if (!pressing) {
+      pressing = true;
+      pressedAt = now;
+    }
+    if (now - pressedAt < bootHoldMs) {
+      return false;
+    }
+
+    // 設定完了時に押し続けていても、同じ押下で再び開かない。
+    armed = false;
+    return true;
+  }
+
+ private:
+  bool armed = false;
+  bool pressing = false;
+  unsigned long pressedAt = 0;
+};
+
 // SSID とパスワードは一組として NVS に保存する。
 // Wi-Fi の最大長に、C 文字列の終端用の 1 バイトを加える。
 struct WifiCredentials {
@@ -74,7 +112,7 @@ button{margin-top:1.25rem}p{line-height:1.5}
   server.send(status, "text/html; charset=utf-8", page);
 }
 
-bool connectSavedWifi(Preferences& settings) {
+bool connectSavedWifi(Preferences& settings, SetupButton& button) {
   // 未設定または読み取れないデータは使用しない。
   WifiCredentials saved{};
   if (!settings.isKey(networkKey) ||
@@ -88,6 +126,11 @@ bool connectSavedWifi(Preferences& settings) {
   WiFi.begin(saved.ssid, saved.password);
   const unsigned long startedAt = millis();
   while (millis() - startedAt < connectTimeoutMs) {
+    // 起動直後に接続を待っている間も手動で設定を開始できる。
+    if (button.triggered()) {
+      WiFi.disconnect();
+      return false;
+    }
     if (WiFi.status() == WL_CONNECTED) {
       return true;
     }
@@ -95,7 +138,7 @@ bool connectSavedWifi(Preferences& settings) {
   }
 
   WiFi.disconnect();
-  Serial.println("Could not connect to saved Wi-Fi; starting setup.");
+  Serial.println("Could not connect to saved Wi-Fi.");
   return false;
 }
 
@@ -176,29 +219,27 @@ bool provisionWifi(Preferences& settings) {
   server.stop();
   return WiFi.mode(WIFI_STA);
 }
+
+bool connectOrProvision(SetupButton& button, bool reconfigure) {
+  Preferences settings;
+  // 対話 ID とは別の名前空間を使う。
+  settings.begin("wifi", false);
+  WiFi.setAutoReconnect(false);
+
+  if (!reconfigure) {
+    return connectSavedWifi(settings, button) || provisionWifi(settings);
+  }
+
+  // 以前の接続を切るが、NVS の設定は新しい接続の成功まで残す。
+  WiFi.disconnect();
+  // AP を開始できなかった場合は、保存済みの接続に戻る。
+  return provisionWifi(settings) || connectSavedWifi(settings, button);
 }
 
-void wifiTask(void*) {
-  bool configured;
-  {
-    Preferences settings;
-    // 対話 ID とは別の名前空間を使う。
-    settings.begin("wifi", false);
-    // 未確認の接続先を Wi-Fi ドライバーが Flash に保存しないようにする。
-    WiFi.persistent(false);
-    WiFi.setAutoReconnect(false);
-    configured = connectSavedWifi(settings) || provisionWifi(settings);
-  }
-  if (!configured) {
-    vTaskDelete(nullptr);
-    return;
-  }
-
-  // 設定済みのネットワークへ、通常動作中は自動で再接続する。
-  WiFi.setAutoReconnect(true);
+void waitForReconfiguration(SetupButton& button) {
   bool connected = false;
-  // Wi-Fi 設定後も従来どおり接続状態の変化をシリアルへ出力する。
-  while (true) {
+  // Wi-Fi の接続状態を通知しながら BOOT を監視する。
+  while (!button.triggered()) {
     const bool online = WiFi.status() == WL_CONNECTED;
     if (online && !connected) {
       Serial.print("Wi-Fi connected: ");
@@ -207,6 +248,23 @@ void wifiTask(void*) {
       Serial.println("Wi-Fi disconnected.");
     }
     connected = online;
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    vTaskDelay(pdMS_TO_TICKS(50));
   }
+}
+}
+
+void wifiTask(void*) {
+  pinMode(bootButtonPin, INPUT_PULLUP);
+  // 未確認の接続先を Wi-Fi ドライバーが Flash に保存しないようにする。
+  WiFi.persistent(false);
+  SetupButton button;
+  bool reconfigure = false;
+  while (connectOrProvision(button, reconfigure)) {
+    // 通常動作中は設定済みのネットワークへ自動で再接続する。
+    WiFi.setAutoReconnect(true);
+    waitForReconfiguration(button);
+    reconfigure = true;
+  }
+
+  vTaskDelete(nullptr);
 }
