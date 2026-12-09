@@ -9,7 +9,9 @@ namespace {
 constexpr char setupSsid[] = "AI-Assistant-Setup";
 constexpr char setupPassword[] = "esp32setup";
 constexpr char networkKey[] = "network";
-constexpr unsigned long connectTimeoutMs = 15000;
+// 保存済み Wi-Fi の再試行間隔と、設定ページの入力確認は別に管理する。
+constexpr unsigned long reconnectIntervalMs = 15000;
+constexpr unsigned long provisioningConnectTimeoutMs = 15000;
 // AP を閉じる前にブラウザーが完了表示を取得する時間を設ける。
 constexpr unsigned long showSuccessMs = 3000;
 
@@ -113,7 +115,7 @@ button{margin-top:1.25rem}p{line-height:1.5}
   server.send(status, "text/html; charset=utf-8", page);
 }
 
-bool connectSavedWifi(Preferences& settings, SetupButton& button) {
+bool startSavedWifi(Preferences& settings) {
   // 未設定または読み取れないデータは使用しない。
   WifiCredentials saved{};
   if (!settings.isKey(networkKey) ||
@@ -126,22 +128,8 @@ bool connectSavedWifi(Preferences& settings, SetupButton& button) {
   setWifiLedState(WifiLedState::connecting);
   WiFi.mode(WIFI_STA);
   WiFi.begin(saved.ssid, saved.password);
-  const unsigned long startedAt = millis();
-  while (millis() - startedAt < connectTimeoutMs) {
-    // 起動直後に接続を待っている間も手動で設定を開始できる。
-    if (button.triggered()) {
-      WiFi.disconnect();
-      return false;
-    }
-    if (WiFi.status() == WL_CONNECTED) {
-      return true;
-    }
-    vTaskDelay(pdMS_TO_TICKS(100));
-  }
-
-  WiFi.disconnect();
-  Serial.println("Could not connect to saved Wi-Fi.");
-  return false;
+  // 接続結果を待つ間も、監視ループで BOOT 操作を受け付ける。
+  return true;
 }
 
 bool provisionWifi(Preferences& settings) {
@@ -210,7 +198,7 @@ bool provisionWifi(Preferences& settings) {
           state = SetupState::storageFailed;
           Serial.println("Could not save Wi-Fi configuration to NVS.");
         }
-      } else if (millis() - stateStartedAt >= connectTimeoutMs) {
+      } else if (millis() - stateStartedAt >= provisioningConnectTimeoutMs) {
         // タイムアウト後も AP を残し、入力をやり直せるようにする。
         WiFi.disconnect();
         state = SetupState::connectionFailed;
@@ -224,24 +212,27 @@ bool provisionWifi(Preferences& settings) {
   return WiFi.mode(WIFI_STA);
 }
 
-bool connectOrProvision(SetupButton& button, bool reconfigure) {
+bool connectOrProvision(bool reconfigure) {
   Preferences settings;
   // 対話 ID とは別の名前空間を使う。
   settings.begin("wifi", false);
+  // 再試行は監視ループで行い、設定ページの接続確認とは重ねない。
   WiFi.setAutoReconnect(false);
 
   if (!reconfigure) {
-    return connectSavedWifi(settings, button) || provisionWifi(settings);
+    // 保存済み設定がある間は、接続できるまで STA モードを維持する。
+    return startSavedWifi(settings) || provisionWifi(settings);
   }
 
   // 以前の接続を切るが、NVS の設定は新しい接続の成功まで残す。
   WiFi.disconnect();
   // AP を開始できなかった場合は、保存済みの接続に戻る。
-  return provisionWifi(settings) || connectSavedWifi(settings, button);
+  return provisionWifi(settings) || startSavedWifi(settings);
 }
 
 void waitForReconfiguration(SetupButton& button) {
   bool connected = false;
+  unsigned long lastAttemptAt = millis();
   // Wi-Fi の接続状態を通知しながら BOOT を監視する。
   while (!button.triggered()) {
     const bool online = WiFi.status() == WL_CONNECTED;
@@ -251,6 +242,12 @@ void waitForReconfiguration(SetupButton& button) {
       Serial.println(WiFi.localIP());
     } else if (!online && connected) {
       Serial.println("Wi-Fi disconnected.");
+    }
+    const unsigned long now = millis();
+    // 切断直後はすぐに、接続待ちが続く場合は一定間隔で再試行する。
+    if (!online && (connected || now - lastAttemptAt >= reconnectIntervalMs)) {
+      lastAttemptAt = now;
+      WiFi.reconnect();
     }
     connected = online;
     vTaskDelay(pdMS_TO_TICKS(50));
@@ -264,9 +261,7 @@ void wifiTask(void*) {
   WiFi.persistent(false);
   SetupButton button;
   bool reconfigure = false;
-  while (connectOrProvision(button, reconfigure)) {
-    // 通常動作中は設定済みのネットワークへ自動で再接続する。
-    WiFi.setAutoReconnect(true);
+  while (connectOrProvision(reconfigure)) {
     waitForReconfiguration(button);
     reconfigure = true;
   }

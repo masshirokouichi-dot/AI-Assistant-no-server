@@ -28,6 +28,6 @@ void stackCheckTask(void*) {
                   (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
     Serial.printf("Heap min free: %u bytes, PSRAM min free: %u bytes\n",
                   (unsigned)ESP.getMinFreeHeap(),
-                  (unsigned)ESP.getMinFreePsram());        
+                  (unsigned)ESP.getMinFreePsram());
   }
 }

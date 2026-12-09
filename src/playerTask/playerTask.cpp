@@ -8,7 +8,7 @@
 #include <esp_heap_caps.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
-#include <new>
+#include <memory>
 
 namespace {
 // ネットワーク受信と I2S の間で受け渡す PCM のブロックサイズ。
@@ -144,7 +144,8 @@ void PcmReplayBuffer::append(const uint8_t* data, size_t size) {
       }
 
       // 音声領域は受信した分だけ書き込み、空き部分の初期化を省く。
-      auto* chunk = new (memory) Chunk;
+      Chunk* chunk = static_cast<Chunk*>(memory);
+      std::uninitialized_default_construct_n(chunk, 1);
       chunk->next = nullptr;
       chunk->used = 0;
       if (last) {
@@ -155,7 +156,7 @@ void PcmReplayBuffer::append(const uint8_t* data, size_t size) {
       last = chunk;
     }
 
-    const size_t count = std::min(size, sizeof(last->data) - last->used);
+    const size_t count = std::min<size_t>(size, sizeof(last->data) - last->used);
     memcpy(last->data + last->used, data, count);
     last->used += count;
     data += count;

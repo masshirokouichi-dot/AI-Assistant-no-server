@@ -6,9 +6,7 @@
 
 namespace {
 // 点滅時間はタスクの待機と同じティック単位で管理する。
-constexpr TickType_t wifiConnectOnTicks = pdMS_TO_TICKS(200);
-constexpr TickType_t wifiConnectOffTicks = pdMS_TO_TICKS(800);
-constexpr TickType_t wifiSetupPhaseTicks = pdMS_TO_TICKS(1000);
+constexpr TickType_t wifiBlinkPhaseTicks = pdMS_TO_TICKS(1000);
 constexpr TickType_t recordingRampTicks = pdMS_TO_TICKS(1000);
 constexpr TickType_t warningTicks = pdMS_TO_TICKS(3000);
 
@@ -52,14 +50,12 @@ void ledTask(void* pvParameters) {
     if (currentWifiState != WifiLedState::normal) {
       // 別の表示通知が届いても、同じ色の点滅周期を維持する。
       const bool provisioning = currentWifiState == WifiLedState::provisioning;
-      const TickType_t onTicks = provisioning ? wifiSetupPhaseTicks : wifiConnectOnTicks;
-      const TickType_t offTicks = provisioning ? wifiSetupPhaseTicks : wifiConnectOffTicks;
-      const TickType_t cycleTicks = onTicks + offTicks;
+      const TickType_t cycleTicks = 2 * wifiBlinkPhaseTicks;
       const TickType_t phase = (now - wifiBlinkStartedAt) % cycleTicks;
-      const bool lit = phase < onTicks;
+      const bool lit = phase < wifiBlinkPhaseTicks;
       const uint8_t brightness = lit ? 255 : 0;
       rgbLedWrite(RGBLedPin, provisioning ? 0 : brightness, 0, provisioning ? brightness : 0);
-      waitTicks = (lit ? onTicks : cycleTicks) - phase;
+      waitTicks = (lit ? wifiBlinkPhaseTicks : cycleTicks) - phase;
       continue;
     }
 
