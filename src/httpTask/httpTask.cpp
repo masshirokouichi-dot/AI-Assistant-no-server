@@ -12,10 +12,16 @@
 #include <utility>
 
 namespace {
-// 問いかけと再生の通知を同じタスクで処理する。
+// 問いかけ、再生、モデル切り替えの通知を同じタスクで処理する。
 constexpr uint32_t askCommand = 1U << 0;
 constexpr uint32_t replayCommand = 1U << 1;
 constexpr uint32_t modelSwitchCommand = 1U << 2;
+constexpr uint32_t forceModelSwitchCommand = 1U << 3;
+
+// モデル切り替えボタンは Arduino のループタスクで監視する。
+constexpr unsigned long modelButtonDebounceMs = 30;
+constexpr unsigned long modelButtonHoldMs = 3000;
+bool modelSwitchButtonReady = false;
 
 constexpr char summaryInstructions[] =
     "これまでのユーザーとの会話を、別のモデルが引き継げるように要約してください。"
@@ -52,6 +58,23 @@ void IRAM_ATTR handleButton(uint32_t command, unsigned long& lastPress) {
     if (woken) {
       portYIELD_FROM_ISR();
     }
+  }
+}
+
+void requestModelSwitch(bool force) {
+  // 録音・再生ボタンの割り込みと同じ状態を使い、待機中の操作を一つだけ受け付ける。
+  portENTER_CRITICAL(&audioStateMux);
+  const bool idle = audioState == AudioState::IDLE;
+  if (idle) {
+    audioState = AudioState::HTTP;
+  }
+  portEXIT_CRITICAL(&audioStateMux);
+
+  if (idle) {
+    xTaskNotify(httpTaskHandle, force ? forceModelSwitchCommand : modelSwitchCommand, eSetBits);
+  } else {
+    Serial.println(force ? "Forced model switch skipped: device is busy."
+                         : "Model switch skipped: device is busy.");
   }
 }
 
@@ -245,9 +268,49 @@ void IRAM_ATTR playerButton() {
   handleButton(replayCommand, lastPress);
 }
 
-void IRAM_ATTR modelSwitchButton() {
-  static unsigned long lastPress;
-  handleButton(modelSwitchCommand, lastPress);
+void initModelSwitchButton() {
+  pinMode(modelSwitchButtonPin, INPUT_PULLUP);
+  modelSwitchButtonReady = true;
+}
+
+void pollModelSwitchButton() {
+  // タスクの初期化に失敗した場合はボタン操作を受け付けない。
+  if (!modelSwitchButtonReady) {
+    return;
+  }
+
+  // 起動時に押されている場合は、一度離してから操作を受け付ける。
+  static bool sampledPressed = digitalRead(modelSwitchButtonPin) == LOW;
+  static bool stablePressed = sampledPressed;
+  static bool holdHandled = stablePressed;
+  static unsigned long changedAt = millis();
+  static unsigned long pressedAt = changedAt;
+
+  const unsigned long now = millis();
+  const bool pressed = digitalRead(modelSwitchButtonPin) == LOW;
+  if (pressed != sampledPressed) {
+    sampledPressed = pressed;
+    changedAt = now;
+  }
+  // 押下と解放の両方で、入力が安定してから状態を更新する。
+  if (now - changedAt < modelButtonDebounceMs) {
+    return;
+  }
+  if (sampledPressed != stablePressed) {
+    stablePressed = sampledPressed;
+    if (stablePressed) {
+      pressedAt = changedAt;
+      holdHandled = false;
+    } else if (!holdHandled) {
+      // 解放の直前にしきい値へ達した場合も、長押しとして扱う。
+      requestModelSwitch(changedAt - pressedAt >= modelButtonHoldMs);
+    }
+  }
+  if (stablePressed && !holdHandled && now - pressedAt >= modelButtonHoldMs) {
+    // 長押しはしきい値に達した時点で一度だけ通知する。
+    holdHandled = true;
+    requestModelSwitch(true);
+  }
 }
 
 void httpTask(void*) {
@@ -263,17 +326,29 @@ void httpTask(void*) {
   while (true) {
     uint32_t command;
     xTaskNotifyWait(0, UINT32_MAX, &command, portMAX_DELAY);
-    const bool switching = command == modelSwitchCommand;
+    const bool forceSwitch = command == forceModelSwitchCommand;
+    const bool switching = forceSwitch || command == modelSwitchCommand;
     bool success = false;
-    if (command == replayCommand) {
+    if (forceSwitch) {
+      // 通信や NVS 書き込みを行わず、RAM 上の選択だけを切り替える。
+      const ChatModel current = conversation.active;
+      conversation.active = otherModel(current);
+      Serial.printf("Forced model switch (local): %s -> %s\n",
+                    chatModelId(current), chatModelId(conversation.active));
+      success = true;
+    } else if (command == replayCommand) {
       // 再生ボタンは Wi-Fi の状態にかかわらず PSRAM から音声を読み出す。
       success = replayAudio.play();
     } else if (WiFi.status() != WL_CONNECTED) {
-      Serial.println("Wi-Fi is not connected.");
+      Serial.println(switching ? "Model switch failed: Wi-Fi is not connected."
+                              : "Wi-Fi is not connected.");
     } else if (switching) {
       // 要約の取得から引き継ぎの完了まで青色で表示する。
       notifyToLed(MODEL_SWITCH_WAITING);
       success = switchModel(nvs, persistent, conversation);
+      if (!success) {
+        Serial.printf("Model switch failed: active model is still %s.\n", chatModelId(conversation.active));
+      }
     } else {
       success = askModel(nvs, persistent, conversation, replayAudio);
     }

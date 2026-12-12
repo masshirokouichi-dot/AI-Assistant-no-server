@@ -4,5 +4,6 @@
 
 void startButton();
 void playerButton();
-void modelSwitchButton();
+void initModelSwitchButton();
+void pollModelSwitchButton();
 void httpTask(void*);

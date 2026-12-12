@@ -17,20 +17,26 @@
 #define QWEN_RESPONSES_URL ""
 #endif
 
-constexpr char firmwareVersion[] = "1.4.0";
+constexpr char firmwareVersion[] = "1.5.0";
 
-// 元の ESP32-S3 配線に合わせる。
-constexpr int modelSwitchButtonPin = 45;
-constexpr int startButtonPin = 2;
-constexpr int RGBLedPin = 48;
-constexpr int BCLK = 38;
-constexpr int LRC = 14;
-constexpr int DIN = 21;
-constexpr int playerButtonPin = 47;
-constexpr int volumePin = 1;
-constexpr int MIC_WS = 39;
-constexpr int MIC_SCK = 40;
+// マイクの信号線は基板右側の上から WS、SCK、SD の順に並ぶ。
+constexpr int MIC_WS = 2;
+constexpr int MIC_SCK = 42;
 constexpr int MIC_SD = 41;
+
+// アンプの信号線はマイクの直下に LRC、BCLK、DIN の順に並ぶ。
+constexpr int LRC = 40;
+constexpr int BCLK = 39;
+constexpr int DIN = 38;
+
+// 録音と再生のボタンは右側の隣り合う端子、モデル切替は左側に配線する。
+constexpr int modelSwitchButtonPin = 14;
+constexpr int startButtonPin = 21;
+constexpr int playerButtonPin = 47;
+
+// ボリュームは ADC1 で読み取り、状態は基板上の RGB LED で表示する。
+constexpr int volumePin = 1;
+constexpr int RGBLedPin = 48;
 
 // 録音バッファの容量を録音タスクと音声キャッシュで共有する。
 constexpr unsigned recordingSampleRate = 16000;

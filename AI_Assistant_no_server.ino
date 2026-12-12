@@ -15,7 +15,7 @@ void setup() {
     return;
   }
 
-  // すべての通知先が揃ってからボタンの割り込みを有効にする。
+  // すべての通知先が揃ってからボタン操作を有効にする。
   if (xTaskCreatePinnedToCore(ledTask, "LED", 2048, nullptr, 1, &ledTaskHandle, 1) != pdPASS ||
       xTaskCreatePinnedToCore(playerTask, "Player", 4096, nullptr, 2, &playerTaskHandle, 1) != pdPASS ||
       xTaskCreatePinnedToCore(microTask, "Microphone", 4096, nullptr, 3, &microTaskHandle, 1) != pdPASS ||
@@ -26,13 +26,13 @@ void setup() {
   }
 
   pinMode(startButtonPin, INPUT_PULLUP);
-  pinMode(modelSwitchButtonPin, INPUT_PULLUP);
   pinMode(playerButtonPin, INPUT_PULLUP);
   attachInterrupt(startButtonPin, startButton, FALLING);
-  attachInterrupt(modelSwitchButtonPin, modelSwitchButton, FALLING);
   attachInterrupt(playerButtonPin, playerButton, FALLING);
+  initModelSwitchButton();
 }
 
 void loop() {
-  delay(1000);
+  pollModelSwitchButton();
+  delay(10);
 }
