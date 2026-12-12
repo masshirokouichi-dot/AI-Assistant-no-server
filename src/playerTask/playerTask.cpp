@@ -129,8 +129,8 @@ void PcmReplayBuffer::append(const uint8_t* data, size_t size) {
 
   while (size > 0) {
     if (!last || last->used == sizeof(last->data)) {
-      // 次の撮影・録音や TTS の JSON 解析用に連続した空き領域を残す。
-      constexpr size_t psramReserveBytes = 1536 * 1024;
+      // 次の録音バッファに加え、撮影と応答解析用の連続した空き領域を残す。
+      constexpr size_t psramReserveBytes = recordingBufferBytes + 600 * 1024;
       constexpr uint32_t psramCaps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
       void* memory = nullptr;
       if (heap_caps_get_largest_free_block(psramCaps) >= psramReserveBytes + sizeof(Chunk)) {
@@ -197,6 +197,9 @@ void playerTask(void*) {
       playing = false;
       // 次の再生に前回の成功・失敗を持ち越さない。
       success = true;
+      // 最終ブロックの再生が終わったときに 1 回だけ表示する。
+      Serial.printf("Stack free: player=%u bytes\n",
+                    (unsigned)uxTaskGetStackHighWaterMark(nullptr));
       xSemaphoreGive(playbackDone);
       continue;
     }

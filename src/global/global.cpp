@@ -3,7 +3,6 @@
 TaskHandle_t ledTaskHandle;
 TaskHandle_t wifiTaskHandle;
 TaskHandle_t httpTaskHandle;
-TaskHandle_t stackCheckHandle;
 TaskHandle_t playerTaskHandle;
 TaskHandle_t microTaskHandle;
 

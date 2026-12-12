@@ -6,12 +6,12 @@
 extern TaskHandle_t ledTaskHandle;
 extern TaskHandle_t wifiTaskHandle;
 extern TaskHandle_t httpTaskHandle;
-extern TaskHandle_t stackCheckHandle;
 extern TaskHandle_t playerTaskHandle;
 extern TaskHandle_t microTaskHandle;
 
 // 各ボタンで共通のチャタリング防止間隔。
 constexpr unsigned long debounceInterval = 500;
+constexpr uint32_t modelSwitchResultMs = 1000;
 
 // LED タスクへ渡す表示状態。
 enum LedStatus : uint32_t {
@@ -21,7 +21,10 @@ enum LedStatus : uint32_t {
   HTTP_WARNING,
   HTTP_FAILED,
   LED_RECORDING,
-  LED_OFF
+  LED_OFF,
+  MODEL_SWITCH_WAITING,
+  MODEL_SWITCH_SUCCEEDED,
+  MODEL_SWITCH_FAILED
 };
 
 enum class AudioState : uint8_t {

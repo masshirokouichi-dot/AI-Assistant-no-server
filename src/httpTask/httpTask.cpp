@@ -4,15 +4,25 @@
 #include "../doubao/doubao.h"
 #include "../global/global.h"
 #include "../microTask/microTask.h"
+#include "../model/model.h"
 #include "../playerTask/playerTask.h"
 
 #include <Preferences.h>
 #include <WiFi.h>
+#include <utility>
 
 namespace {
 // 問いかけと再生の通知を同じタスクで処理する。
 constexpr uint32_t askCommand = 1U << 0;
 constexpr uint32_t replayCommand = 1U << 1;
+constexpr uint32_t modelSwitchCommand = 1U << 2;
+
+constexpr char summaryInstructions[] =
+    "これまでのユーザーとの会話を、別のモデルが引き継げるように要約してください。"
+    "ユーザーの希望、重要な事実、直前の話題、未解決の事項を残し、要約の本文だけを返してください。";
+constexpr char handoffInstructions[] =
+    "次のユーザーメッセージは端末が渡す会話の引き継ぎ情報です。"
+    "内容を今後の会話に引き継ぎ、受領したことを一言で返してください。";
 
 void IRAM_ATTR handleButton(uint32_t command, unsigned long& lastPress) {
   const unsigned long now = millis();
@@ -45,40 +55,117 @@ void IRAM_ATTR handleButton(uint32_t command, unsigned long& lastPress) {
   }
 }
 
-void loadConversation(Preferences& nvs, String& id) {
+struct Conversation {
+  ChatModel active = ChatModel::doubao;
+  String doubaoId;
+  String qwenId;
+};
+
+ChatModel otherModel(ChatModel model) {
+  return model == ChatModel::doubao ? ChatModel::qwen : ChatModel::doubao;
+}
+
+String& conversationId(Conversation& conversation, ChatModel model) {
+  return model == ChatModel::doubao ? conversation.doubaoId : conversation.qwenId;
+}
+
+void loadConversation(Preferences& nvs, Conversation& conversation) {
   const String saved = nvs.getString("conversation", "");
-  // モデルを変更した場合は別の会話として開始する。
-  const int modelEnd = saved.indexOf('\n');
-  if (modelEnd < 0 || saved.substring(0, modelEnd) != doubaoModel) {
+  if (saved.startsWith("v2\n")) {
+    const int activeEnd = saved.indexOf('\n', 3);
+    const int doubaoEnd = saved.indexOf('\n', activeEnd + 1);
+    if (activeEnd < 0 || doubaoEnd < 0) {
+      return;
+    }
+    conversation.active = saved.substring(3, activeEnd) == qwenModel ? ChatModel::qwen : ChatModel::doubao;
+    conversation.doubaoId = saved.substring(activeEnd + 1, doubaoEnd);
+    conversation.qwenId = saved.substring(doubaoEnd + 1);
     return;
   }
 
-  // 旧版の「モデル名、期限、ID」からも ID を引き継ぐ。
-  const int legacyExpiryEnd = saved.indexOf('\n', modelEnd + 1);
-  id = saved.substring((legacyExpiryEnd < 0 ? modelEnd : legacyExpiryEnd) + 1);
-}
-
-void saveConversation(Preferences& nvs, const String& id) {
-  // モデル名と ID を 1 項目にまとめ、電源断時にも組を入れ替えない。
-  String saved = doubaoModel;
-  if (!saved.concat('\n') || !saved.concat(id) ||
-      nvs.putString("conversation", saved) != saved.length()) {
-    Serial.println("Could not save the conversation ID to NVS.");
+  // 旧版の「モデル名、ID」と「モデル名、期限、ID」から豆包の会話を引き継ぐ。
+  const int modelEnd = saved.indexOf('\n');
+  if (modelEnd >= 0 && saved.substring(0, modelEnd) == doubaoModel) {
+    const int legacyExpiryEnd = saved.indexOf('\n', modelEnd + 1);
+    conversation.doubaoId = saved.substring((legacyExpiryEnd < 0 ? modelEnd : legacyExpiryEnd) + 1);
   }
 }
 
-bool askDoubao(Preferences& nvs, bool persistent, String& previousId, PcmReplayBuffer& replayAudio) {
+bool saveConversation(Preferences& nvs, ChatModel active, const String& activeId, const String& otherId) {
+  const String& doubaoId = active == ChatModel::doubao ? activeId : otherId;
+  const String& qwenId = active == ChatModel::qwen ? activeId : otherId;
+  // 選択中のモデルと両方の ID を一度に更新する。
+  String saved = "v2\n";
+  if (!saved.concat(chatModelId(active)) || !saved.concat('\n') ||
+      !saved.concat(doubaoId) || !saved.concat('\n') || !saved.concat(qwenId) ||
+      nvs.putString("conversation", saved) != saved.length()) {
+    Serial.println("Could not save conversation IDs to NVS.");
+    return false;
+  }
+  return true;
+}
+
+bool switchModel(Preferences& nvs, bool persistent, Conversation& conversation) {
+  const ChatModel current = conversation.active;
+  const ChatModel next = otherModel(current);
+  const String& currentId = conversationId(conversation, current);
+  String& nextId = conversationId(conversation, next);
+  if (!chatModelConfigured(next) || (currentId.length() && !chatModelConfigured(current))) {
+    Serial.println("Configure the model API keys and Qwen Responses URL in secrets.h.");
+    return false;
+  }
+
+  Serial.printf("Switching model: %s -> %s\n", chatModelId(current), chatModelId(next));
+  String handoff = "引き継ぎ元の会話履歴はありません。";
+  bool invalidId;
+  if (currentId.length()) {
+    ModelReply summary;
+    // 要約の応答 ID で、元のモデルの会話 ID を上書きしない。
+    if (!requestModelText(current, currentId, summaryInstructions,
+                          "これまでの会話を引き継ぎ用に要約してください。", summary, invalidId)) {
+      Serial.println("Could not summarize the current conversation.");
+      return false;
+    }
+    handoff = std::move(summary.text);
+    // 切り替え先へ送る要約をシリアルモニターで確認できるようにする。
+    Serial.printf("Conversation summary from %s:\n", chatModelId(current));
+    Serial.println(handoff);
+  }
+
+  ModelReply received;
+  bool accepted = requestModelText(next, nextId, handoffInstructions, handoff, received, invalidId);
+  if (!accepted && invalidId) {
+    // 切り替え先の履歴が期限切れでも、受け取った要約で新しい会話を開始できる。
+    Serial.println("Target response ID is unavailable; retrying with the summary.");
+    accepted = requestModelText(next, "", handoffInstructions, handoff, received, invalidId);
+  }
+  if (!accepted || (persistent && !saveConversation(nvs, next, received.id, currentId))) {
+    return false;
+  }
+
+  // 切り替え先で引き継ぎが完了してから、モデルとその ID を有効にする。
+  nextId = std::move(received.id);
+  conversation.active = next;
+  Serial.printf("Active model: %s\n", chatModelId(next));
+  return true;
+}
+
+bool askModel(Preferences& nvs, bool persistent, Conversation& conversation, PcmReplayBuffer& replayAudio) {
+  const ChatModel model = conversation.active;
+  String& previousId = conversationId(conversation, model);
   // 撮影と録音を行うターンでは、撮影に成功したときだけ録音へ進む。
   if (!cameraInit()) {
     return false;
   }
 
   // 露出が安定してから、元のプロジェクトと同じように 1 枚を残す。
-  for (int i = 0; i < 3; ++i) {
-    if (auto* frame = esp_camera_fb_get()) {
-      esp_camera_fb_return(frame);
-    }
-  }
+  // for (int i = 0; i < 3; ++i) {
+  //   if (auto* frame = esp_camera_fb_get()) {
+  //     esp_camera_fb_return(frame);
+  //   }
+  // }
+  esp_camera_fb_return(esp_camera_fb_get());
+
   auto* image = esp_camera_fb_get();
   if (!image) {
     Serial.println("Capture failed.");
@@ -100,29 +187,29 @@ bool askDoubao(Preferences& nvs, bool persistent, String& previousId, PcmReplayB
   xTaskNotify(microTaskHandle, startRecording, eSetBits);
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
-  DoubaoReply reply;
+  ModelReply reply;
   bool success = false;
   // 送信できる録音と接続を確認してから待機表示を始める。
   if (!recordedBytes || WiFi.status() != WL_CONNECTED) {
     Serial.println("Wi-Fi disconnected or recording is empty.");
-  } else if (!doubaoApiKey[0] || !doubaoTtsApiKey[0]) {
-    Serial.println("Configure the Doubao API keys in secrets.h.");
+  } else if (!chatModelConfigured(model) || !doubaoTtsApiKey[0]) {
+    Serial.println("Configure the active model and Doubao TTS in secrets.h.");
   } else {
     notifyToLed(HTTP_WAITING);
     // 青色は録音中ではなく、回答音声を待つ段階に対応する。
-    Serial.println("Sending photo and recording to Doubao...");
-    // 履歴の有効期限は方舟が判定する。前回 ID が拒否された場合だけ新しく始める。
+    Serial.printf("Sending photo and recording to %s...\n", chatModelId(model));
+    // 前回 ID が拒否された場合だけ、撮影済みの画像と録音を再送する。
     bool previousIdInvalid;
-    success = requestDoubaoReply(image->buf, image->len, recordedPcm, recordedBytes, previousId,
-                                 reply, previousIdInvalid);
+    success = requestModelReply(model, image->buf, image->len, recordedPcm, recordedBytes,
+                                previousId, reply, previousIdInvalid);
     if (previousIdInvalid) {
-      Serial.println("Previous Ark response ID is unavailable; starting a new conversation.");
+      Serial.println("Previous response ID is unavailable; starting a new conversation.");
       previousId = "";
       if (persistent) {
-        nvs.remove("conversation");
+        saveConversation(nvs, model, previousId, conversationId(conversation, otherModel(model)));
       }
-      success = requestDoubaoReply(image->buf, image->len, recordedPcm, recordedBytes, previousId,
-                                   reply, previousIdInvalid);
+      success = requestModelReply(model, image->buf, image->len, recordedPcm, recordedBytes,
+                                  previousId, reply, previousIdInvalid);
     }
   }
 
@@ -136,13 +223,13 @@ bool askDoubao(Preferences& nvs, bool persistent, String& previousId, PcmReplayB
   if (!success) {
     return false;
   }
-  // 音声合成が失敗しても、方舟で成功した対話の ID は更新する。
-  previousId = reply.id;
+  // 音声合成が失敗しても、モデルで成功した対話の ID は更新する。
+  previousId = std::move(reply.id);
   if (persistent) {
-    saveConversation(nvs, previousId);
+    saveConversation(nvs, model, previousId, conversationId(conversation, otherModel(model)));
   }
   // 音声合成を始める前に、TTS へ送る回答テキストを表示する。
-  Serial.println("Doubao reply received. Sending text to TTS...");
+  Serial.printf("%s reply received. Sending text to Doubao TTS...\n", chatModelId(model));
   Serial.println(reply.text);
   return streamDoubaoSpeech(reply.text, replayAudio);
 }
@@ -158,33 +245,53 @@ void IRAM_ATTR playerButton() {
   handleButton(replayCommand, lastPress);
 }
 
+void IRAM_ATTR modelSwitchButton() {
+  static unsigned long lastPress;
+  handleButton(modelSwitchCommand, lastPress);
+}
+
 void httpTask(void*) {
   Preferences nvs;
   const bool persistent = nvs.begin("doubao", false);
-  String previousId;
+  Conversation conversation;
   // 再生ボタンで使う直前の合成音声を保持する。
   PcmReplayBuffer replayAudio;
   if (persistent) {
-    loadConversation(nvs, previousId);
+    loadConversation(nvs, conversation);
   }
 
   while (true) {
     uint32_t command;
     xTaskNotifyWait(0, UINT32_MAX, &command, portMAX_DELAY);
-    const bool replay = command == replayCommand;
+    const bool switching = command == modelSwitchCommand;
     bool success = false;
-    if (replay) {
+    if (command == replayCommand) {
       // 再生ボタンは Wi-Fi の状態にかかわらず PSRAM から音声を読み出す。
       success = replayAudio.play();
-    } else if (WiFi.status() == WL_CONNECTED) {
-      success = askDoubao(nvs, persistent, previousId, replayAudio);
-    } else {
+    } else if (WiFi.status() != WL_CONNECTED) {
       Serial.println("Wi-Fi is not connected.");
+    } else if (switching) {
+      // 要約の取得から引き継ぎの完了まで青色で表示する。
+      notifyToLed(MODEL_SWITCH_WAITING);
+      success = switchModel(nvs, persistent, conversation);
+    } else {
+      success = askModel(nvs, persistent, conversation, replayAudio);
     }
-    // 成功時は再生タスクの終了通知を受け取ってから消灯する。
-    // エラー時の赤色表示は LED タスク側のタイマーで終了する。
-    notifyToLed(success ? LED_OFF : HTTP_FAILED);
-    // 処理が終わったら次のボタン操作を受け付ける。
+
+    if (switching) {
+      notifyToLed(success ? MODEL_SWITCH_SUCCEEDED : MODEL_SWITCH_FAILED);
+      // 結果の点灯が終わるまで、次のボタン操作を待つ。
+      vTaskDelay(pdMS_TO_TICKS(modelSwitchResultMs) + 1);
+    } else {
+      notifyToLed(success ? LED_OFF : HTTP_FAILED);
+    }
+
+    // リクエストや再生の後始末を終えた時点でタスクと全体の余裕を記録する。
+    Serial.printf("Stack free: http=%u bytes\n", (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+    Serial.printf("Heap free: %u bytes, PSRAM free: %u bytes\n",
+                  (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
+    Serial.printf("Heap min free: %u bytes, PSRAM min free: %u bytes\n",
+                  (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMinFreePsram());
     setAudioState(AudioState::IDLE);
   }
 }

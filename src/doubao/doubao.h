@@ -2,14 +2,9 @@
 
 #include <Arduino.h>
 
-// 音声合成とは独立に、対話モデルから返答と次回用の ID を受け取る。
-struct DoubaoReply {
-  String text;
-  String id;
-};
-
-bool requestDoubaoReply(const uint8_t* jpeg, size_t jpegSize, const int16_t* pcm,
-                        size_t pcmSize, const String& previousId, DoubaoReply& reply,
-                        bool& previousIdInvalid);
+struct ResponsesProvider;
 class PcmReplayBuffer;
+
+// 火山方舟の対話と、豆包のストリーミング音声合成を提供する。
+extern const ResponsesProvider doubaoResponses;
 bool streamDoubaoSpeech(const String& text, PcmReplayBuffer& replay);

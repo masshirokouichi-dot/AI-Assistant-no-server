@@ -47,7 +47,23 @@ void ledTask(void* pvParameters) {
       wifiBlinkStartedAt = now;
       displayedWifiState = currentWifiState;
     }
-    if (currentWifiState != WifiLedState::normal) {
+    if (status == MODEL_SWITCH_SUCCEEDED || status == MODEL_SWITCH_FAILED) {
+      // Wi-Fi 切断が原因の失敗も 1 秒間表示してから、通常の表示へ戻す。
+      const TickType_t elapsed = now - statusStartedAt;
+      const TickType_t duration = pdMS_TO_TICKS(modelSwitchResultMs);
+      if (elapsed < duration) {
+        const bool success = status == MODEL_SWITCH_SUCCEEDED;
+        rgbLedWrite(RGBLedPin, success ? 0 : 255, success ? 255 : 0, 0);
+        waitTicks = duration - elapsed;
+        continue;
+      }
+      status = LED_OFF;
+      // 切り替え結果の点灯と Wi-Fi の点灯が続かないよう、消灯から再開する。
+      wifiBlinkStartedAt = now - wifiBlinkPhaseTicks;
+    }
+
+    // モデル切り替え中は結果が出るまで青色の待機表示を優先する。
+    if (currentWifiState != WifiLedState::normal && status != MODEL_SWITCH_WAITING) {
       // 別の表示通知が届いても、同じ色の点滅周期を維持する。
       const bool provisioning = currentWifiState == WifiLedState::provisioning;
       const TickType_t cycleTicks = 2 * wifiBlinkPhaseTicks;
@@ -74,8 +90,9 @@ void ledTask(void* pvParameters) {
         break;
       }
 
+      case MODEL_SWITCH_WAITING:
       case HTTP_WAITING:
-        // 最初の音声ブロックの到着までは青色を維持する。
+        // 切り替え結果または最初の音声ブロックを待つ間は青色を維持する。
         rgbLedWrite(RGBLedPin, 0, 0, 255);
         break;
 
@@ -98,6 +115,8 @@ void ledTask(void* pvParameters) {
         break;
       }
 
+      case MODEL_SWITCH_SUCCEEDED:
+      case MODEL_SWITCH_FAILED:
       case LED_OFF:
         rgbLedWrite(RGBLedPin, 0, 0, 0);
         break;
