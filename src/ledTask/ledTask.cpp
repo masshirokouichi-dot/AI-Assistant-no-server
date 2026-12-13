@@ -14,6 +14,9 @@ constexpr TickType_t warningTicks = pdMS_TO_TICKS(3000);
 std::atomic<WifiLedState> wifiLedState{WifiLedState::normal};
 }
 
+/**
+ * Wi-Fi の表示状態を共有値へ反映し、状態が変わった場合だけ LED タスクを起こす。
+ */
 void setWifiLedState(WifiLedState state) {
   // 同じ接続状態が続く間は、点滅のタイマーを起こし直さない。
   if (wifiLedState.load() == state) {
@@ -24,6 +27,10 @@ void setWifiLedState(WifiLedState state) {
   xTaskNotify(ledTaskHandle, 0, eNoAction);
 }
 
+/**
+ * RGB LED を操作し、Wi-Fi、録音、再生、モデル切り替えの表示を通知と点灯時間に従って切り替える。
+ * 通知待ちの時間は、次に色や明るさを変更する時刻に合わせる。
+ */
 void ledTask(void* pvParameters) {
   LedStatus status = LED_OFF;
   TickType_t statusStartedAt = 0;

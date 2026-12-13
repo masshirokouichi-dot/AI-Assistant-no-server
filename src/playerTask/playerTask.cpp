@@ -15,12 +15,16 @@ namespace {
 constexpr size_t pcmBlockBytes = 1024;
 constexpr size_t maxQueuedBlocks = 16;
 
-// キューは音声を値としてコピーするため、送信側の作業領域を再利用できる。
+/**
+ * キューは音声を値としてコピーするため、送信側の作業領域を再利用できる。
+ * 通常は PCM データを持ち、bytes が 0 の場合は再生ストリームの終端を表す。
+ */
 struct AudioBlock {
   size_t bytes;
   int16_t samples[pcmBlockBytes / sizeof(int16_t)];
 };
 
+// 再生側は I²S のポート 1 を使い、マイクの入力と独立して PCM を出力する。
 I2SClass speaker(I2S_NUM_1);
 QueueHandle_t audioQueue;
 // 終端ブロックまで処理した結果をネットワークタスクへ通知する。
@@ -28,6 +32,9 @@ SemaphoreHandle_t playbackDone;
 TickType_t playbackDrainTicks;
 bool playbackOk;
 
+/**
+ * 指定された PCM を値として再生キューへコピーする。キューが満杯なら最大 3 秒待つ。
+ */
 bool enqueueAudio(const uint8_t* pcm, size_t size) {
   AudioBlock block{};
   block.bytes = size;
@@ -35,6 +42,9 @@ bool enqueueAudio(const uint8_t* pcm, size_t size) {
   return xQueueSend(audioQueue, &block, pdMS_TO_TICKS(3000)) == pdTRUE;
 }
 
+/**
+ * 音量つまみの ADC 値から、PCM サンプルに掛ける振幅倍率を求める。
+ */
 float volumeGain() {
   // ボリュームつまみの値を、サンプルに掛ける振幅倍率へ変換する。
   const float knob = analogRead(volumePin) / 4095.0f;
@@ -42,6 +52,10 @@ float volumeGain() {
 }
 }
 
+/**
+ * スピーカー用 I²S 出力、再生キュー、完了通知用のセマフォを準備する。
+ * 初期化中に DMA の容量を取得できた場合は、最後の音声が流れ切るまでの待ち時間も求める。
+ */
 bool playerInit() {
   speaker.setPins(BCLK, LRC, DIN);
   speaker.setTimeout(1000);
@@ -64,6 +78,10 @@ bool playerInit() {
   return audioQueue && playbackDone;
 }
 
+/**
+ * 受け取った PCM の断片を内部バッファでまとめ、1 ブロックずつ再生キューに送る。
+ * 次回まで残る端数を保持し、キューへの送信が失敗した場合は false を返す。
+ */
 bool PcmStream::write(const uint8_t* data, size_t size) {
   // キューが満杯なら空くまで待ち、音声を落とさず受信速度を抑える。
   while (size > 0) {
@@ -84,6 +102,10 @@ bool PcmStream::write(const uint8_t* data, size_t size) {
   return true;
 }
 
+/**
+ * 残った PCM と終端マーカーを送り、再生タスクから完了通知が来るまで待つ。
+ * 入力を最後まで受信し、書き込みと再生も完了した場合に true を返す。
+ */
 bool PcmStream::finish(bool complete) {
   // 最後まで 1 byte だけ余る場合は PCM が壊れている。残りはサンプル単位で再生する。
   const size_t aligned = used - (used % sizeof(int16_t));
@@ -99,17 +121,26 @@ bool PcmStream::finish(bool complete) {
   return complete && playbackOk;
 }
 
-// PSRAM を固定サイズのブロックで追加し、受信中の全体コピーを避ける。
+/**
+ * PSRAM を固定サイズのブロックで追加し、受信中の全体コピーを避ける。
+ * キャッシュを構成する連結リストの要素。格納済みのバイト数と次のブロックを保持する。
+ */
 struct PcmReplayBuffer::Chunk {
   Chunk* next;
   size_t used;
   uint8_t data[16 * 1024];
 };
 
+/**
+ * 保存した PCM のブロックを破棄し、確保していた PSRAM を解放する。
+ */
 PcmReplayBuffer::~PcmReplayBuffer() {
   clear();
 }
 
+/**
+ * 保存済みの PCM ブロックをすべて解放し、次の音声のキャッシュを受け付けられる状態に戻す。
+ */
 void PcmReplayBuffer::clear() {
   // キャッシュを破棄して、次の応答を保存できるようにする。
   while (first) {
@@ -121,6 +152,10 @@ void PcmReplayBuffer::clear() {
   accepting = true;
 }
 
+/**
+ * 受信した PCM を PSRAM のキャッシュに追記する。
+ * 空きが足りない場合は途中までのキャッシュを破棄し、その音声の保存を打ち切る。
+ */
 void PcmReplayBuffer::append(const uint8_t* data, size_t size) {
   // 保存に失敗した回も、音声の受信と再生は続ける。
   if (!accepting) {
@@ -164,6 +199,9 @@ void PcmReplayBuffer::append(const uint8_t* data, size_t size) {
   }
 }
 
+/**
+ * 保存した PCM を再生キューに送り直し、再生終了まで待つ。キャッシュが空の場合は false を返す。
+ */
 bool PcmReplayBuffer::play() const {
   if (!first) {
     Serial.println("No cached reply to replay.");
@@ -181,6 +219,10 @@ bool PcmReplayBuffer::play() const {
   return stream.finish(true);
 }
 
+/**
+ * キューの PCM に音量を適用して I²S に出力し、終端ブロックの処理後に再生の成否を通知する。
+ * 同じ再生経路でストリーミング音声とキャッシュ音声を扱う。
+ */
 void playerTask(void*) {
   AudioBlock block;
   bool playing = false;

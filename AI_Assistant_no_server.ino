@@ -6,10 +6,15 @@
 #include "src/playerTask/playerTask.h"
 #include "src/wifiTask/wifiTask.h"
 
+/**
+ * 起動時にシリアル、PSRAM、音声入出力を準備し、各 FreeRTOS タスクを生成する。
+ * 通知先がそろってから外部ボタンの入力を有効にする。
+ */
 void setup() {
   Serial.begin(115200);
   Serial.printf("Firmware version: %s\n", firmwareVersion);
 
+  // 画像と録音用の PSRAM を確認し、I²S の初期化が済んでからタスクを起動する。
   if (!psramFound() || !playerInit() || !microInit()) {
     Serial.println("Startup failed: check PSRAM and I2S settings.");
     return;
@@ -32,6 +37,9 @@ void setup() {
   initModelSwitchButton();
 }
 
+/**
+ * Arduino のループタスクからモデル切り替えボタンを約 10 ms 間隔で監視する。
+ */
 void loop() {
   pollModelSwitchButton();
   delay(10);

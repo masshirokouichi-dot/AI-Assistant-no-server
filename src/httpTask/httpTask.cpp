@@ -30,6 +30,10 @@ constexpr char handoffInstructions[] =
     "次のユーザーメッセージは端末が渡す会話の引き継ぎ情報です。"
     "内容を今後の会話に引き継ぎ、受領したことを一言で返してください。";
 
+/**
+ * 録音・再生ボタンの割り込みを処理し、押下間隔と現在の状態から通知先を決める。
+ * 待機中は HTTP タスクへ、録音中の録音ボタンは録音停止としてマイクタスクへ通知する。
+ */
 void IRAM_ATTR handleButton(uint32_t command, unsigned long& lastPress) {
   const unsigned long now = millis();
   // ボタンが短時間に複数回反応しても、一度の操作として扱う。
@@ -61,6 +65,10 @@ void IRAM_ATTR handleButton(uint32_t command, unsigned long& lastPress) {
   }
 }
 
+/**
+ * 待機中のモデル切り替え要求を HTTP タスクへ渡す。force が true ならローカル強制切り替えを指定する。
+ * 処理中の要求はシリアルに記録して見送る。実際にモデルを変更するのは通知先のタスク。
+ */
 void requestModelSwitch(bool force) {
   // 録音・再生ボタンの割り込みと同じ状態を使い、待機中の操作を一つだけ受け付ける。
   portENTER_CRITICAL(&audioStateMux);
@@ -78,20 +86,35 @@ void requestModelSwitch(bool force) {
   }
 }
 
+/**
+ * 使用中のモデルと、モデルごとに次のリクエストで参照する応答 ID を保持する。
+ */
 struct Conversation {
+  // 保存済みの選択がない起動時は豆包を使う。
   ChatModel active = ChatModel::doubao;
+  // 豆包の前回応答 ID。空なら豆包に新しい会話として送信する。
   String doubaoId;
+  // 千問の前回応答 ID。空なら千問に新しい会話として送信する。
   String qwenId;
 };
 
+/**
+ * 指定されたモデルの切り替え先を返す。選択状態の更新は呼び出し元で行う。
+ */
 ChatModel otherModel(ChatModel model) {
   return model == ChatModel::doubao ? ChatModel::qwen : ChatModel::doubao;
 }
 
+/**
+ * 指定モデルの応答 ID の参照を返し、呼び出し元から読み取りや更新を行えるようにする。
+ */
 String& conversationId(Conversation& conversation, ChatModel model) {
   return model == ChatModel::doubao ? conversation.doubaoId : conversation.qwenId;
 }
 
+/**
+ * NVS から選択中のモデルと応答 ID を復元する。旧形式の保存データは豆包の応答 ID として読み込む。
+ */
 void loadConversation(Preferences& nvs, Conversation& conversation) {
   const String saved = nvs.getString("conversation", "");
   if (saved.startsWith("v2\n")) {
@@ -114,6 +137,10 @@ void loadConversation(Preferences& nvs, Conversation& conversation) {
   }
 }
 
+/**
+ * 選択中のモデルと両モデルの応答 ID を一つの NVS エントリーに保存する。
+ * activeId は選択中のモデル、otherId はもう一方のモデルに対応する。全体を保存できた場合に true を返す。
+ */
 bool saveConversation(Preferences& nvs, ChatModel active, const String& activeId, const String& otherId) {
   const String& doubaoId = active == ChatModel::doubao ? activeId : otherId;
   const String& qwenId = active == ChatModel::qwen ? activeId : otherId;
@@ -128,6 +155,10 @@ bool saveConversation(Preferences& nvs, ChatModel active, const String& activeId
   return true;
 }
 
+/**
+ * 通常のモデル切り替えを行う。必要に応じて現在の会話を要約し、切り替え先に渡す。
+ * 受領と必要な NVS 保存が完了したときに使用モデルを更新し、true を返す。
+ */
 bool switchModel(Preferences& nvs, bool persistent, Conversation& conversation) {
   const ChatModel current = conversation.active;
   const ChatModel next = otherModel(current);
@@ -173,6 +204,10 @@ bool switchModel(Preferences& nvs, bool persistent, Conversation& conversation) 
   return true;
 }
 
+/**
+ * 撮影と録音を行い、選択中のモデルに送る。回答を受け取ったら応答 ID を更新し、豆包 TTS で再生する。
+ * 撮影・録音用メモリは TTS の前に解放し、一連の処理と再生に成功した場合に true を返す。
+ */
 bool askModel(Preferences& nvs, bool persistent, Conversation& conversation, PcmReplayBuffer& replayAudio) {
   const ChatModel model = conversation.active;
   String& previousId = conversationId(conversation, model);
@@ -258,21 +293,34 @@ bool askModel(Preferences& nvs, bool persistent, Conversation& conversation, Pcm
 }
 }
 
+/**
+ * 録音ボタンの割り込み入口。押下時刻を記録し、問いかけ開始または録音停止の判定を共通処理に任せる。
+ */
 void IRAM_ATTR startButton() {
   static unsigned long lastPress;
   handleButton(askCommand, lastPress);
 }
 
+/**
+ * 再生ボタンの割り込み入口。待機中に前回の合成音声を再生するよう要求する。
+ */
 void IRAM_ATTR playerButton() {
   static unsigned long lastPress;
   handleButton(replayCommand, lastPress);
 }
 
+/**
+ * モデル切り替え端子を内部プルアップ入力に設定し、ループからの監視を有効にする。
+ */
 void initModelSwitchButton() {
   pinMode(modelSwitchButtonPin, INPUT_PULLUP);
   modelSwitchButtonReady = true;
 }
 
+/**
+ * モデル切り替えボタンの押下をデバウンスし、短押しの解放または 3 秒の長押しを検出する。
+ * 一度の押下から送る切り替え要求は一つに制限する。
+ */
 void pollModelSwitchButton() {
   // タスクの初期化に失敗した場合はボタン操作を受け付けない。
   if (!modelSwitchButtonReady) {
@@ -313,6 +361,10 @@ void pollModelSwitchButton() {
   }
 }
 
+/**
+ * 会話状態と再生キャッシュを保持し、問いかけ・キャッシュ再生・モデル切り替えの通知を順に処理する。
+ * 各操作の終了時に LED へ結果を通知し、次の操作を受け付けられる待機状態に戻す。
+ */
 void httpTask(void*) {
   Preferences nvs;
   const bool persistent = nvs.begin("doubao", false);
@@ -362,9 +414,7 @@ void httpTask(void*) {
     }
 
     // リクエストや再生の後始末を終えた時点でタスクと全体の余裕を記録する。
-    Serial.printf("Stack free: http=%u bytes\n", (unsigned)uxTaskGetStackHighWaterMark(nullptr));
-    Serial.printf("Heap free: %u bytes, PSRAM free: %u bytes\n",
-                  (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
+    Serial.printf("Stack free: http=%u bytes. ", (unsigned)uxTaskGetStackHighWaterMark(nullptr));
     Serial.printf("Heap min free: %u bytes, PSRAM min free: %u bytes\n",
                   (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMinFreePsram());
     setAudioState(AudioState::IDLE);

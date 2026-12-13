@@ -1,5 +1,9 @@
 #include "camera.h"
 
+/**
+ * 基板固定のカメラ配線と JPEG 撮影条件をドライバーに設定する。
+ * PSRAM が使える場合は UXGA を選び、初期化に成功したときだけ true を返す。
+ */
 bool cameraInit() {
   camera_config_t config = {};
 

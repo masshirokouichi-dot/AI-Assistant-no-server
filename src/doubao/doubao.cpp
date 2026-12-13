@@ -24,6 +24,10 @@ constexpr char responseSchema[] = R"json({
   "additionalProperties":false
 })json";
 
+/**
+ * 火山方舟の対話リクエストに推論設定を追加する。
+ * 画像と録音を送る場合は、文字起こしと回答の JSON Schema も指定する。
+ */
 void configureDoubaoRequest(JsonDocument& request, bool withMedia) {
   request["thinking"]["type"] = "disabled";
   if (withMedia) {
@@ -32,13 +36,18 @@ void configureDoubaoRequest(JsonDocument& request, bool withMedia) {
     format["type"] = "json_schema";
     format["name"] = "response";
     format["strict"] = true;
+    // JSON Schema は完成済みの JSON として埋め込み、文字列としての再エンコードを避ける。
     format["schema"] = serialized(responseSchema);
   }
 }
 
+/**
+ * TTS リクエストを識別する UUID v4 を生成し、終端文字を含めて id に格納する。
+ */
 void makeRequestId(char (&id)[37]) {
   uint8_t bytes[16];
   esp_fill_random(bytes, sizeof(bytes));
+  // 乱数に UUID v4 のバージョンとバリアントを設定する。
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   snprintf(id, sizeof(id), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
@@ -46,6 +55,10 @@ void makeRequestId(char (&id)[37]) {
            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
 }
 
+/**
+ * TTS イベントの Base64 音声を分割して PCM に戻し、再生とキャッシュへ渡す。
+ * デコードまたは再生キューへの書き込みに失敗した場合は false を返す。
+ */
 bool decodeAudio(const char* encoded, PcmStream& player, PcmReplayBuffer& replay) {
   constexpr size_t encodedBlock = 2048;
   unsigned char pcm[encodedBlock / 4 * 3];
@@ -66,6 +79,10 @@ bool decodeAudio(const char* encoded, PcmStream& player, PcmReplayBuffer& replay
   return true;
 }
 
+/**
+ * TTS の HTTP 本文から JSON イベントを順次取り出し、受信した PCM を再生キューに流す。
+ * 音声を受け取ったうえで TTS の終了コードまで読めた場合に true を返す。
+ */
 bool playTtsResponse(HttpsPost& post, PcmStream& player, PcmReplayBuffer& replay) {
   PsramBuffer record(static_cast<char*>(ps_malloc(maxTtsEvent)), &free);
   if (!record) {
@@ -76,6 +93,7 @@ bool playTtsResponse(HttpsPost& post, PcmStream& player, PcmReplayBuffer& replay
   PsramAllocator allocator;
   JsonDocument json(&allocator);
   JsonDocument filter;
+  // 再生と終了判定に使う項目だけを JSON に読み込み、イベント解析用メモリを抑える。
   filter["code"] = true;
   filter["data"] = true;
   char incoming[1024];
@@ -84,6 +102,7 @@ bool playTtsResponse(HttpsPost& post, PcmStream& player, PcmReplayBuffer& replay
   // HTTP クライアントが転送用のチャンクを外す。JSON の区切りは別に追跡する。
   while (true) {
     const int count = post.read(incoming, sizeof(incoming));
+    // HTTP の切断や読み取り終了は、TTS の終了コードを受け取るまで成功とみなさない。
     if (count <= 0) {
       Serial.println("TTS stream ended before the finish marker.");
       return false;
@@ -127,6 +146,10 @@ const ResponsesProvider doubaoResponses{
     doubaoModel, arkResponsesUrl, doubaoApiKey, "", arkAudioField, configureDoubaoRequest
 };
 
+/**
+ * 回答テキストを豆包の TTS に送り、受信しながら再生とキャッシュを行う。
+ * HTTP 200 を確認してから前回のキャッシュを入れ替え、今回の受信または再生が失敗したら破棄する。
+ */
 bool streamDoubaoSpeech(const String& text, PcmReplayBuffer& replay) {
   JsonDocument request;
   auto params = request["req_params"];

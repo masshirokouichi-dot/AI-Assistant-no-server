@@ -13,7 +13,9 @@ extern TaskHandle_t microTaskHandle;
 constexpr unsigned long debounceInterval = 500;
 constexpr uint32_t modelSwitchResultMs = 1000;
 
-// LED タスクへ渡す表示状態。
+/**
+ * LED タスクへ渡す表示状態。
+ */
 enum LedStatus : uint32_t {
   // 通知値 0 は表示状態を変えずに LED タスクを起こすときに使う。
   HTTP_WAITING = 1,
@@ -27,6 +29,9 @@ enum LedStatus : uint32_t {
   MODEL_SWITCH_FAILED
 };
 
+/**
+ * ボタン割り込みからも参照する録音・通信・再生の進行状態。
+ */
 enum class AudioState : uint8_t {
   IDLE,
   HTTP,
@@ -38,5 +43,11 @@ enum class AudioState : uint8_t {
 extern AudioState audioState;
 extern portMUX_TYPE audioStateMux;
 
+/**
+ * 割り込みとの競合を避けながら、端末の進行状態を更新する。
+ */
 void setAudioState(AudioState state);
+/**
+ * LED タスクが次に表示する状態を通知する。
+ */
 void notifyToLed(LedStatus status);

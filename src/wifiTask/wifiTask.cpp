@@ -19,8 +19,14 @@ constexpr unsigned long showSuccessMs = 3000;
 constexpr int bootButtonPin = 0;
 constexpr unsigned long bootHoldMs = 3000;
 
+/**
+ * 起動後の BOOT 操作を監視し、Wi-Fi 再設定を起動する長押しの状態を保持する。
+ */
 class SetupButton {
  public:
+  /**
+   * BOOT の長押しを検出する。起動後に一度離したボタンが 3 秒に達した時点で一回だけ true を返す。
+   */
   bool triggered() {
     // 一度離してから次の長押しを受け付ける。
     if (digitalRead(bootButtonPin) == HIGH) {
@@ -53,14 +59,18 @@ class SetupButton {
   unsigned long pressedAt = 0;
 };
 
-// SSID とパスワードは一組として NVS に保存する。
-// Wi-Fi の最大長に、C 文字列の終端用の 1 バイトを加える。
+/**
+ * SSID とパスワードは一組として NVS に保存する。
+ * Wi-Fi の最大長に、C 文字列の終端用の 1 バイトを加える。
+ */
 struct WifiCredentials {
   char ssid[33];
   char password[65];
 };
 
-// 接続待ち、失敗、完了を別々に表示する。
+/**
+ * 接続待ち、失敗、完了を別々に表示する。
+ */
 enum class SetupState {
   ready,
   invalidInput,
@@ -70,6 +80,9 @@ enum class SetupState {
   connected
 };
 
+/**
+ * 接続状態に合った Wi-Fi 設定ページを生成し、指定の HTTP ステータスとともにブラウザーへ返す。
+ */
 void sendSetupPage(WebServer& server, SetupState state, int status = 200) {
   String page = R"HTML(<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -115,6 +128,10 @@ button{margin-top:1.25rem}p{line-height:1.5}
   server.send(status, "text/html; charset=utf-8", page);
 }
 
+/**
+ * NVS に保存した SSID とパスワードを検証し、正しく読めた設定で STA の接続を開始する。
+ * true は接続処理の開始を示す。接続の成否は呼び出し後の監視で確認する。
+ */
 bool startSavedWifi(Preferences& settings) {
   // 未設定または読み取れないデータは使用しない。
   WifiCredentials saved{};
@@ -132,6 +149,10 @@ bool startSavedWifi(Preferences& settings) {
   return true;
 }
 
+/**
+ * 設定用 AP と Web サーバーを起動し、入力された Wi-Fi 設定で接続を試す。
+ * IP を取得できた設定を NVS に保存し、完了後は設定用 AP を閉じて STA を残す。
+ */
 bool provisionWifi(Preferences& settings) {
   // 接続を試している間も、携帯端末から設定ページを開けるよう AP を維持する。
   if (!WiFi.mode(WIFI_AP_STA) || !WiFi.softAP(setupSsid, setupPassword)) {
@@ -152,9 +173,15 @@ bool provisionWifi(Preferences& settings) {
   SetupState state = SetupState::ready;
   unsigned long stateStartedAt = 0;
 
+  /**
+   * 現在の設定ページを表示する。接続確認中のブラウザーにも同じ URL で進捗を返す。
+   */
   server.on("/", HTTP_GET, [&] {
     sendSetupPage(server, state);
   });
+  /**
+   * フォームから受け取った接続情報を検証し、入力が正しければ STA の接続を開始する。
+   */
   server.on("/wifi", HTTP_POST, [&] {
     // 二重送信で接続先を上書きしない。
     if (state == SetupState::connecting || state == SetupState::connected) {
@@ -212,6 +239,10 @@ bool provisionWifi(Preferences& settings) {
   return WiFi.mode(WIFI_STA);
 }
 
+/**
+ * 起動時は保存済みの Wi-Fi を優先し、再設定時は設定用 AP を優先する。
+ * 選んだ経路の初期化に失敗した場合は、もう一方の経路を試す。
+ */
 bool connectOrProvision(bool reconfigure) {
   Preferences settings;
   // 対話 ID とは別の名前空間を使う。
@@ -230,6 +261,9 @@ bool connectOrProvision(bool reconfigure) {
   return provisionWifi(settings) || startSavedWifi(settings);
 }
 
+/**
+ * 接続状態を LED とシリアルへ反映し、切断時は接続を再試行する。BOOT の長押しで呼び出し元へ戻る。
+ */
 void waitForReconfiguration(SetupButton& button) {
   bool connected = false;
   unsigned long lastAttemptAt = millis();
@@ -255,6 +289,10 @@ void waitForReconfiguration(SetupButton& button) {
 }
 }
 
+/**
+ * Wi-Fi の初期接続、切断後の監視、BOOT 長押しによる再設定を実行するタスクの入口。
+ * 接続処理を続けられない場合は Wi-Fi の点滅を解除してタスクを終了する。
+ */
 void wifiTask(void*) {
   pinMode(bootButtonPin, INPUT_PULLUP);
   // 未確認の接続先を Wi-Fi ドライバーが Flash に保存しないようにする。

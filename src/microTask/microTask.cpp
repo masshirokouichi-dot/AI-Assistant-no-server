@@ -6,12 +6,16 @@
 #include <algorithm>
 
 namespace {
+// 録音側は I²S のポート 0 を使い、再生側とは別のポートで動かす。
 I2SClass microphone(I2S_NUM_0);
 }
 
 int16_t* recordedPcm;
 size_t recordedBytes;
 
+/**
+ * INMP441 のピンを割り当て、I²S の 32 bit 左スロットを録音入力として初期化する。
+ */
 bool microInit() {
   microphone.setPins(MIC_SCK, MIC_WS, -1, MIC_SD);
   return microphone.begin(I2S_MODE_STD, recordingSampleRate,
@@ -19,6 +23,10 @@ bool microInit() {
                           I2S_STD_SLOT_LEFT);
 }
 
+/**
+ * 録音開始通知を待ち、停止通知または上限までマイクの入力を 16 bit PCM に変換して PSRAM に保存する。
+ * 終了後は録音サイズを確定して HTTP タスクを起こし、録音バッファを引き渡す。
+ */
 void microTask(void*) {
   while (true) {
     uint32_t command;
@@ -40,6 +48,7 @@ void microTask(void*) {
         if (xTaskNotifyWait(0, UINT32_MAX, &command, 0) && (command & stopRecording)) {
           break;
         }
+        // I²S から最大 sizeof(samples) バイトを読み、次の読み取りの前に停止通知を確認する。
         const size_t bytes = microphone.readBytes(reinterpret_cast<char*>(samples), sizeof(samples));
         if (bytes == 0) {
           Serial.println("Microphone read failed.");
@@ -62,6 +71,7 @@ void microTask(void*) {
       Serial.println("Could not allocate microphone buffer in PSRAM.");
     }
 
+    // メモリ確保や読み取りに失敗した場合も通知し、HTTP タスクが録音待ちで止まらないようにする。
     setAudioState(AudioState::HTTP);
     // ネットワーク処理へ戻す前に録音タスクのスタック余裕を記録する。
     Serial.printf("Stack free: mic=%u bytes\n",
