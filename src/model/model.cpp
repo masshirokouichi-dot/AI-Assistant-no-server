@@ -218,6 +218,10 @@ bool readModelReply(HttpsPost& post, ChatModel model, const String& previousId,
     return false;
   }
   const int size = readModelBody(post, body.get());
+  // HTTP エラー時は JSON の解析前に受信した本文を表示する。
+  if (status != 200 && size > 0) {
+    Serial.printf("Response body: %.*s\n", size, body.get());
+  }
   PsramAllocator allocator;
   JsonDocument response(&allocator);
   if (size <= 0 || deserializeJson(response, body.get(), size)) {

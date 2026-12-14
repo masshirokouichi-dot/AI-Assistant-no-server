@@ -11,13 +11,9 @@ void startButton();
  */
 void playerButton();
 /**
- * モデル切り替えボタンの入力を初期化する。通知先のタスク生成後に呼ぶ。
+ * モデル切り替えボタンの押下を扱う割り込み入口。
  */
-void initModelSwitchButton();
-/**
- * モデル切り替えボタンを読み取り、短押しと長押しの要求を送る。
- */
-void pollModelSwitchButton();
+void modelSwitchButton();
 /**
  * 問いかけ、再生、モデル切り替えを処理する FreeRTOS タスクの入口。
  */

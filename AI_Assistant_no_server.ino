@@ -31,16 +31,16 @@ void setup() {
   }
 
   pinMode(startButtonPin, INPUT_PULLUP);
+  pinMode(modelSwitchButtonPin, INPUT_PULLUP);
   pinMode(playerButtonPin, INPUT_PULLUP);
   attachInterrupt(startButtonPin, startButton, FALLING);
+  attachInterrupt(modelSwitchButtonPin, modelSwitchButton, FALLING);
   attachInterrupt(playerButtonPin, playerButton, FALLING);
-  initModelSwitchButton();
 }
 
 /**
- * Arduino のループタスクからモデル切り替えボタンを約 10 ms 間隔で監視する。
+ * 各処理を割り込みと FreeRTOS タスクに任せ、Arduino のループタスクを待機させる。
  */
 void loop() {
-  pollModelSwitchButton();
   delay(10);
 }
