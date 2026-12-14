@@ -193,12 +193,19 @@ bool parseModelReply(JsonDocument& response, bool structured, ModelReply& reply)
 }
 
 /**
- * 提供元の API キーを Bearer 認証ヘッダーとして HTTPS リクエストに設定する。
+ * Bearer 認証ヘッダーを設定し、モデル名と前回応答 ID を記録してから HTTPS リクエストを開始する。
  */
-bool authorizeModelRequest(HttpsPost& post, const ResponsesProvider& provider) {
+bool openModelRequest(HttpsPost& post, const ResponsesProvider& provider, const String& previousId,
+                      size_t bodySize) {
   String authorization = "Bearer ";
-  return authorization.concat(provider.apiKey) &&
-         post.header("Authorization", authorization.c_str());
+  if (!authorization.concat(provider.apiKey) || !post.header("Authorization", authorization.c_str())) {
+    return false;
+  }
+
+  // 前回応答 ID を送らない新規リクエストや再試行では、ログに (none) と表示する。
+  Serial.printf("Model request: %s, previous_response_id=%s\n",
+                provider.modelId, previousId.length() ? previousId.c_str() : "(none)");
+  return post.open(bodySize);
 }
 
 /**
@@ -299,7 +306,7 @@ bool requestModelReply(ChatModel model, const uint8_t* jpeg, size_t jpegSize,
   const size_t bodySize = prefix.length() + base64Size(jpegSize) + audioFieldSize +
                           base64Size(pcmSize + sizeof(WavHeader)) + sizeof(responseEnd) - 1;
   HttpsPost post(provider.url);
-  if (!authorizeModelRequest(post, provider) || !post.open(bodySize) ||
+  if (!openModelRequest(post, provider, previousId, bodySize) ||
       !post.write(prefix.c_str(), prefix.length()) || !writeBase64(post, jpeg, jpegSize) ||
       !post.write(audioField, audioFieldSize) || !writeWav(post, pcm, pcmSize) ||
       !post.write(responseEnd, sizeof(responseEnd) - 1)) {
@@ -326,7 +333,7 @@ bool requestModelText(ChatModel model, const String& previousId, const char* ins
   }
 
   HttpsPost post(provider.url);
-  if (!authorizeModelRequest(post, provider) || !post.open(body.length()) ||
+  if (!openModelRequest(post, provider, previousId, body.length()) ||
       !post.write(body.c_str(), body.length())) {
     return false;
   }

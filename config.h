@@ -17,7 +17,7 @@
 #define QWEN_RESPONSES_URL ""
 #endif
 
-constexpr char firmwareVersion[] = "1.5.0";
+constexpr char firmwareVersion[] = "1.6.0";
 
 // マイクの信号線は基板右側の上から WS、SCK、SD の順に並ぶ。
 constexpr int MIC_WS = 2;
@@ -29,10 +29,16 @@ constexpr int LRC = 40;
 constexpr int BCLK = 39;
 constexpr int DIN = 38;
 
-// 録音と再生のボタンは右側の隣り合う端子、モデル切替は左側に配線する。
-constexpr int modelSwitchButtonPin = 14;
+// 録音と再生のボタンを使う。
 constexpr int startButtonPin = 21;
 constexpr int playerButtonPin = 47;
+
+// SPI 液晶の信号線。BLK は 3.3 V に直結する。
+constexpr int lcdClockPin = 19;
+constexpr int lcdMosiPin = 20;
+constexpr int lcdResetPin = 14;
+constexpr int lcdDataCommandPin = 3;
+constexpr int lcdChipSelectPin = 46;
 
 // ボリュームは ADC1 で読み取り、状態は基板上の RGB LED で表示する。
 constexpr int volumePin = 1;

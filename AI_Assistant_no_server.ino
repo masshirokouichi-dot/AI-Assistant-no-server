@@ -1,4 +1,5 @@
 #include "config.h"
+#include "src/display/display.h"
 #include "src/global/global.h"
 #include "src/httpTask/httpTask.h"
 #include "src/ledTask/ledTask.h"
@@ -31,16 +32,15 @@ void setup() {
   }
 
   pinMode(startButtonPin, INPUT_PULLUP);
-  pinMode(modelSwitchButtonPin, INPUT_PULLUP);
   pinMode(playerButtonPin, INPUT_PULLUP);
   attachInterrupt(startButtonPin, startButton, FALLING);
-  attachInterrupt(modelSwitchButtonPin, modelSwitchButton, FALLING);
   attachInterrupt(playerButtonPin, playerButton, FALLING);
 }
 
 /**
- * 各処理を割り込みと FreeRTOS タスクに任せ、Arduino のループタスクを待機させる。
+ * 回答を一行ずつ表示しながら、音声合成と再生は既存のタスクで進める。
  */
 void loop() {
+  updateReplyDisplay();
   delay(10);
 }

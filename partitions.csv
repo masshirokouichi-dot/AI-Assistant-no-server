@@ -1,0 +1,8 @@
+# Name,    Type, SubType, Offset,   Size,     Flags
+# NVS と最初のアプリの開始位置を維持し、音声モデルを含むアプリの領域を広げる。
+nvs,       data, nvs,     0x9000,   0x5000,
+otadata,   data, ota,     0xe000,   0x2000,
+app0,      app,  ota_0,   0x10000,  0x500000,
+app1,      app,  ota_1,   0x510000, 0x500000,
+ffat,      data, fat,     0xa10000, 0x5e0000,
+coredump,  data, coredump,0xff0000, 0x10000,

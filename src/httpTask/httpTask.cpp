@@ -1,21 +1,22 @@
 #include "httpTask.h"
 #include "../../config.h"
 #include "../camera/camera.h"
+#include "../display/display.h"
 #include "../doubao/doubao.h"
 #include "../global/global.h"
 #include "../microTask/microTask.h"
 #include "../model/model.h"
 #include "../playerTask/playerTask.h"
+#include "../voiceCommand/voiceCommand.h"
 
 #include <Preferences.h>
 #include <WiFi.h>
 #include <utility>
 
 namespace {
-// 問いかけ、再生、モデル切り替えの通知を同じタスクで処理する。
+// 問いかけと再生のボタン通知を同じタスクで処理する。
 constexpr uint32_t askCommand = 1U << 0;
 constexpr uint32_t replayCommand = 1U << 1;
-constexpr uint32_t modelSwitchCommand = 1U << 2;
 
 constexpr char summaryInstructions[] =
     "これまでのユーザーとの会話を、別のモデルが引き継げるように要約してください。"
@@ -25,7 +26,7 @@ constexpr char handoffInstructions[] =
     "内容を今後の会話に引き継ぎ、受領したことを一言で返してください。";
 
 /**
- * 録音・再生・モデル切り替えボタンの割り込みを処理し、押下間隔と現在の状態から通知先を決める。
+ * 録音・再生ボタンの割り込みを処理し、押下間隔と現在の状態から通知先を決める。
  * 待機中は HTTP タスクへ、録音中の録音ボタンは録音停止としてマイクタスクへ通知する。
  */
 void IRAM_ATTR handleButton(uint32_t command, unsigned long& lastPress) {
@@ -173,56 +174,83 @@ bool switchModel(Preferences& nvs, bool persistent, Conversation& conversation) 
   // 切り替え先で引き継ぎが完了してから、モデルとその ID を有効にする。
   nextId = std::move(received.id);
   conversation.active = next;
+  showCurrentModel(chatModelId(conversation.active));
   Serial.printf("Active model: %s\n", chatModelId(next));
   return true;
 }
 
 /**
- * 撮影と録音を行い、選択中のモデルに送る。回答を受け取ったら応答 ID を更新し、豆包 TTS で再生する。
- * 撮影・録音用メモリは TTS の前に解放し、一連の処理と再生に成功した場合に true を返す。
+ * 質問に添付する JPEG を一枚撮影し、失敗時はカメラを解放して nullptr を返す。
  */
-bool askModel(Preferences& nvs, bool persistent, Conversation& conversation, PcmReplayBuffer& replayAudio) {
-  const ChatModel model = conversation.active;
-  String& previousId = conversationId(conversation, model);
-  // 撮影と録音を行うターンでは、撮影に成功したときだけ録音へ進む。
+camera_fb_t* captureQuestionPhoto() {
   if (!cameraInit()) {
-    return false;
+    return nullptr;
   }
 
-  // 露出が安定してから、元のプロジェクトと同じように 1 枚を残す。
-  // for (int i = 0; i < 3; ++i) {
-  //   if (auto* frame = esp_camera_fb_get()) {
-  //     esp_camera_fb_return(frame);
-  //   }
-  // }
-  esp_camera_fb_return(esp_camera_fb_get());
+  // 撮影直後の一枚目を捨て、次のフレームを質問に使う。
+  if (auto* firstFrame = esp_camera_fb_get()) {
+    esp_camera_fb_return(firstFrame);
+  }
 
   auto* image = esp_camera_fb_get();
   if (!image) {
     Serial.println("Capture failed.");
     esp_camera_deinit();
-    return false;
+    return nullptr;
   }
-
-  // 撮影が完了したことを、録音開始の前にシリアルへ記録する。
   Serial.printf("Photo: %ux%u, %u bytes\n",
                 (unsigned)image->width, (unsigned)image->height, (unsigned)image->len);
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Wi-Fi disconnected before recording.");
+  return image;
+}
+
+/** 一回の操作で確保した写真と録音を解放し、次の操作用に録音状態を空にする。 */
+void releaseQuestionMedia(camera_fb_t* image) {
+  if (image) {
     esp_camera_fb_return(image);
     esp_camera_deinit();
-    return false;
   }
+  free(recordedPcm);
+  recordedPcm = nullptr;
+  recordedBytes = 0;
+}
 
-  // 写真を撮ってから録音を開始し、次の押下による録音終了を待つ。
+/**
+ * 一枚撮影してから録音する。ローカル命令なら素材を捨ててモデルを切り替える。
+ * 質問の場合だけ写真と録音を送信し、得られた回答を豆包 TTS で再生する。
+ */
+bool askModel(Preferences& nvs, bool persistent, Conversation& conversation, PcmReplayBuffer& replayAudio,
+              bool& switching) {
+  // カメラと録音のバッファを確保する前に、ローカル認識器を準備する。
+  prepareModelSwitchRecognizer();
+  // カメラが使えない場合やオフラインでも、ローカル命令の判定までは進める。
+  auto* image = captureQuestionPhoto();
   xTaskNotify(microTaskHandle, startRecording, eSetBits);
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
+  switching = isModelSwitchCommand(recordedPcm, recordedBytes);
+  if (switching) {
+    // 命令の写真と録音は、引き継ぎの成否にかかわらず送信しない。
+    releaseQuestionMedia(image);
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("Model switch failed: Wi-Fi is not connected.");
+      return false;
+    }
+    notifyToLed(MODEL_SWITCH_WAITING);
+    return switchModel(nvs, persistent, conversation);
+  }
+
+  // 問いかけ用の写真をローカルで表示してから、撮影フレームを返却する。
+  if (image) {
+    showLatestPhoto(*image);
+  }
+
+  const ChatModel model = conversation.active;
+  String& previousId = conversationId(conversation, model);
   ModelReply reply;
   bool success = false;
-  // 送信できる録音と接続を確認してから待機表示を始める。
-  if (!recordedBytes || WiFi.status() != WL_CONNECTED) {
-    Serial.println("Wi-Fi disconnected or recording is empty.");
+  // 写真と録音がそろっており、Wi-Fi が使える場合だけ質問を送信する。
+  if (!image || !recordedBytes || WiFi.status() != WL_CONNECTED) {
+    Serial.println("Question media unavailable or Wi-Fi disconnected.");
   } else if (!chatModelConfigured(model) || !doubaoTtsApiKey[0]) {
     Serial.println("Configure the active model and Doubao TTS in secrets.h.");
   } else {
@@ -245,11 +273,7 @@ bool askModel(Preferences& nvs, bool persistent, Conversation& conversation, Pcm
   }
 
   // 音声合成に入る前に、録音メモリと撮影フレームを返却する。
-  esp_camera_fb_return(image);
-  esp_camera_deinit();
-  free(recordedPcm);
-  recordedPcm = nullptr;
-  recordedBytes = 0;
+  releaseQuestionMedia(image);
 
   if (!success) {
     return false;
@@ -262,6 +286,7 @@ bool askModel(Preferences& nvs, bool persistent, Conversation& conversation, Pcm
   // 音声合成を始める前に、TTS へ送る回答テキストを表示する。
   Serial.printf("%s reply received. Sending text to Doubao TTS...\n", chatModelId(model));
   Serial.println(reply.text);
+  showModelReply(reply.text.c_str());
   return streamDoubaoSpeech(reply.text, replayAudio);
 }
 }
@@ -283,15 +308,7 @@ void IRAM_ATTR playerButton() {
 }
 
 /**
- * モデル切り替えボタンの割り込み入口。待機中の押下を共通処理から HTTP タスクへ通知する。
- */
-void IRAM_ATTR modelSwitchButton() {
-  static unsigned long lastPress;
-  handleButton(modelSwitchCommand, lastPress);
-}
-
-/**
- * 会話状態と再生キャッシュを保持し、問いかけ・キャッシュ再生・モデル切り替えの通知を順に処理する。
+ * 会話状態と再生キャッシュを保持し、問いかけとキャッシュ再生の通知を順に処理する。
  * 各操作の終了時に LED へ結果を通知し、次の操作を受け付けられる待機状態に戻す。
  */
 void httpTask(void*) {
@@ -303,30 +320,21 @@ void httpTask(void*) {
   if (persistent) {
     loadConversation(nvs, conversation);
   }
+  // 復元が終わってから、実際に使うモデルを液晶へ表示する。
+  showCurrentModel(chatModelId(conversation.active));
 
   while (true) {
     uint32_t command;
     xTaskNotifyWait(0, UINT32_MAX, &command, portMAX_DELAY);
-    const bool switching = command == modelSwitchCommand;
-    bool success = false;
-    if (command == replayCommand) {
-      // 再生ボタンは Wi-Fi の状態にかかわらず PSRAM から音声を読み出す。
-      success = replayAudio.play();
-    } else if (WiFi.status() != WL_CONNECTED) {
-      Serial.println(switching ? "Model switch failed: Wi-Fi is not connected."
-                              : "Wi-Fi is not connected.");
-    } else if (switching) {
-      // 要約の取得から引き継ぎの完了まで青色で表示する。
-      notifyToLed(MODEL_SWITCH_WAITING);
-      success = switchModel(nvs, persistent, conversation);
+    bool switching = false;
+    // 再生ボタンは Wi-Fi の状態にかかわらず PSRAM から音声を読み出す。
+    const bool success = command == replayCommand ? replayAudio.play()
+                         : askModel(nvs, persistent, conversation, replayAudio, switching);
+
+    if (switching) {
       if (!success) {
         Serial.printf("Model switch failed: active model is still %s.\n", chatModelId(conversation.active));
       }
-    } else {
-      success = askModel(nvs, persistent, conversation, replayAudio);
-    }
-
-    if (switching) {
       notifyToLed(success ? MODEL_SWITCH_SUCCEEDED : MODEL_SWITCH_FAILED);
       // 結果の点灯が終わるまで、次のボタン操作を待つ。
       vTaskDelay(pdMS_TO_TICKS(modelSwitchResultMs) + 1);
