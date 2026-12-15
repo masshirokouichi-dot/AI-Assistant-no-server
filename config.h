@@ -17,7 +17,7 @@
 #define QWEN_RESPONSES_URL ""
 #endif
 
-constexpr char firmwareVersion[] = "1.6.1";
+constexpr char firmwareVersion[] = "1.6.2";
 
 // マイクの信号線は基板右側の上から WS、SCK、SD の順に並ぶ。
 constexpr int MIC_WS = 2;
@@ -53,4 +53,6 @@ constexpr unsigned playbackSampleRate = 24000;
 constexpr char doubaoModel[] = "doubao-seed-2-1-lite-260915";
 constexpr char qwenModel[] = "qwen3.8-omni-flash";
 constexpr char doubaoTtsResourceId[] = "seed-tts-2.0";
+// 豆包 TTS の話者を回答元ごとに指定する。豆包は Vivi 2.0、千問は云舟 2.0 を使う。
 constexpr char doubaoSpeaker[] = "zh_female_vv_uranus_bigtts";
+constexpr char qwenSpeaker[] = "zh_male_m191_uranus_bigtts";

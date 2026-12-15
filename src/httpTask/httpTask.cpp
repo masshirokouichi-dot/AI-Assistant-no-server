@@ -298,11 +298,12 @@ bool askModel(Preferences& nvs, bool persistent, Conversation& conversation, Pcm
   if (persistent) {
     saveConversation(nvs, model, previousId, conversationId(conversation, otherModel(model)));
   }
-  // 音声合成を始める前に、TTS へ送る回答テキストを表示する。
-  Serial.printf("%s reply received. Sending text to Doubao TTS...\n", chatModelId(model));
+  // 今回の質問に回答したモデルに合わせて、豆包 TTS の話者を選ぶ。
+  const char* speaker = model == ChatModel::qwen ? qwenSpeaker : doubaoSpeaker;
+  Serial.printf("%s reply received. Sending text to Doubao TTS (speaker=%s)...\n", chatModelId(model), speaker);
   Serial.println(reply.text);
   showModelReply(reply.text.c_str());
-  return streamDoubaoSpeech(reply.text, replayAudio);
+  return streamDoubaoSpeech(reply.text, speaker, replayAudio);
 }
 }
 

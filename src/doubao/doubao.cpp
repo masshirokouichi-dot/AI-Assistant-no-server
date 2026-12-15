@@ -148,14 +148,14 @@ const ResponsesProvider doubaoResponses{
 };
 
 /**
- * 回答テキストを豆包の TTS に送り、受信しながら再生とキャッシュを行う。
+ * 回答テキストと話者 ID を豆包の TTS に送り、受信しながら再生とキャッシュを行う。
  * HTTP 200 を確認してから前回のキャッシュを入れ替え、今回の受信または再生が失敗したら破棄する。
  */
-bool streamDoubaoSpeech(const String& text, PcmReplayBuffer& replay) {
+bool streamDoubaoSpeech(const String& text, const char* speaker, PcmReplayBuffer& replay) {
   JsonDocument request;
   auto params = request["req_params"];
   params["text"] = text;
-  params["speaker"] = doubaoSpeaker;
+  params["speaker"] = speaker;
   params["audio_params"]["format"] = "pcm";
   params["audio_params"]["sample_rate"] = playbackSampleRate;
   params["additions"] = R"json({"enable_auto_language_recognition":true})json";
