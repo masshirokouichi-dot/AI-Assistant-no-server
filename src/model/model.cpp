@@ -210,10 +210,10 @@ bool openModelRequest(HttpsPost& post, const ResponsesProvider& provider, const 
 
 /**
  * HTTP ステータスと JSON 本文を読み、成功時は回答と ID を返す。
- * 失敗時はエラーをシリアルに記録し、渡した前回 ID が拒否されたと判定できる場合は再試行用フラグを立てる。
+ * 失敗時はエラーを記録し、前回 ID で履歴を継続できない場合に再試行用フラグを立てる。
  */
 bool readModelReply(HttpsPost& post, ChatModel model, const String& previousId,
-                    bool structured, ModelReply& reply, bool& previousIdInvalid) {
+                    bool structured, ModelReply& reply, bool& previousIdInvalid, bool isHandoff = false) {
   const int status = post.responseStatus();
   if (status < 0) {
     return false;
@@ -242,9 +242,13 @@ bool readModelReply(HttpsPost& post, ChatModel model, const String& previousId,
     const char* code = error["code"] | (response["code"] | (error["type"] | ""));
     const char* param = error["param"] | (response["param"] | "");
     const char* message = error["message"] | (response["message"] | (error | ""));
-    // 前回 ID の拒否が分かった場合だけ、新規会話としての再試行を許す。
+    // 千問へのテキスト引き継ぎでメディア取得に失敗した場合は、前回の履歴に含まれる添付を外して再試行する。
+    const bool qwenHandoffMediaUnavailable = isHandoff && model == ChatModel::qwen && status == 400 &&
+                                             strcmp(code, "InvalidParameter") == 0 &&
+                                             strstr(message, "Failed to download multimodal content") != nullptr;
+    // 前回 ID がある場合だけ、利用できない履歴を外して再試行できる。
     previousIdInvalid = previousId.length() && (status == 400 || status == 404) &&
-                        (strcmp(param, "previous_response_id") == 0 ||
+                        (qwenHandoffMediaUnavailable || strcmp(param, "previous_response_id") == 0 ||
                          strstr(message, "previous_response_id") != nullptr ||
                          strstr(message, previousId.c_str()) != nullptr ||
                          strstr(code, "ResponseNotFound") != nullptr ||
@@ -320,7 +324,8 @@ bool requestModelReply(ChatModel model, const uint8_t* jpeg, size_t jpegSize,
  * previousId があれば履歴を関連付け、拒否時は呼び出し元へ再試行の判定材料を返す。
  */
 bool requestModelText(ChatModel model, const String& previousId, const char* instructions,
-                      const String& input, ModelReply& reply, bool& previousIdInvalid) {
+                      const String& input, ModelReply& reply, bool& previousIdInvalid,
+                      TextRequestPurpose purpose) {
   const auto& provider = providerFor(model);
   previousIdInvalid = false;
   // 引き継ぎは撮影や録音を行わず、テキストだけの Responses リクエストで処理する。
@@ -337,5 +342,6 @@ bool requestModelText(ChatModel model, const String& previousId, const char* ins
       !post.write(body.c_str(), body.length())) {
     return false;
   }
-  return readModelReply(post, model, previousId, false, reply, previousIdInvalid);
+  return readModelReply(post, model, previousId, false, reply, previousIdInvalid,
+                        purpose == TextRequestPurpose::handoff);
 }

@@ -22,12 +22,11 @@ constexpr size_t maxSpeechMs = 2600;
 constexpr size_t vadFrameMs = 20;
 constexpr size_t preRollMs = 200;
 constexpr size_t tailMs = 550;
-constexpr size_t endToleranceMs = 180;
 constexpr size_t samplesPerMs = recordingSampleRate / 1000;
-constexpr float minCommandConfidence = 0.90f;
+// 検出しきい値は MultiNet に設定し、検出されたコマンド ID で切り替えを判定する。
+constexpr float commandDetectionThreshold = 0.80f;
 constexpr int switchCommandId = 1;
 constexpr char commandPinyin[] = "qie huan mo xing";
-constexpr char commandWithoutSpaces[] = "qiehuanmoxing";
 static_assert(recordingSampleRate == 16000);
 
 /** 発話の先頭と末尾を、元の PCM 内のサンプル位置で保持する。 */
@@ -92,6 +91,7 @@ Recognizer loadRecognizer() {
   const char* command = esp_mn_commands_get_string(switchCommandId);
   if (frameSamples > 0 && multinet->get_samp_rate(model) == recordingSampleRate &&
       command && std::strcmp(command, commandPinyin) == 0) {
+    multinet->set_det_threshold(model, commandDetectionThreshold);
     Serial.printf("Local model switch ready, internal heap: %u bytes.\n", (unsigned)ESP.getFreeHeap());
     return {multinet, model, static_cast<size_t>(frameSamples)};
   }
@@ -132,29 +132,6 @@ SpeechRange findSpeechRange(const int16_t* pcm, size_t sampleCount) {
   return speech;
 }
 
-/** コマンドグラフ適用前の出力が、区切り文字を除いて命令全体と一致するか確認する。 */
-bool matchesRawCommand(const char (&raw)[256]) {
-  const char* expected = commandWithoutSpaces;
-  for (size_t i = 0; i < sizeof(raw); ++i) {
-    const auto byte = static_cast<uint8_t>(raw[i]);
-    if (byte == 0) {
-      return *expected == '\0';
-    }
-    if (byte == ' ') {
-      continue;
-    }
-    // 語頭を示す SentencePiece の区切り記号も、空白と同様に扱う。
-    if (byte == 0xe2 && i + 2 < sizeof(raw) &&
-        static_cast<uint8_t>(raw[i + 1]) == 0x96 && static_cast<uint8_t>(raw[i + 2]) == 0x81) {
-      i += 2;
-      continue;
-    }
-    if (byte != static_cast<uint8_t>(*expected++)) {
-      return false;
-    }
-  }
-  return false;
-}
 }
 
 /** 初回の撮影と録音の前に認識器を準備し、初期化時のメモリ使用が重ならないようにする。 */
@@ -162,16 +139,18 @@ void prepareModelSwitchRecognizer() {
   modelSwitchRecognizer();
 }
 
-/** 送信用の PCM を保ったまま、短い単独の発話だけを MultiNet に渡す。 */
+/** 送信用の PCM を保ったまま短い録音を MultiNet に渡し、切り替え命令の検出を確認する。 */
 bool isModelSwitchCommand(const int16_t* pcm, size_t byteCount) {
   const size_t sampleCount = byteCount / sizeof(int16_t);
   if (!pcm || sampleCount < minSpeechMs * samplesPerMs || sampleCount > maxRecordingMs * samplesPerMs) {
+    Serial.printf("Local voice command: skipped, recording=%u ms.\n", (unsigned)(sampleCount / samplesPerMs));
     return false;
   }
 
   const auto speech = findSpeechRange(pcm, sampleCount);
   const size_t speechSamples = speech.end - speech.begin;
   if (speechSamples < minSpeechMs * samplesPerMs || speechSamples > maxSpeechMs * samplesPerMs) {
+    Serial.printf("Local voice command: skipped, speech=%u ms.\n", (unsigned)(speechSamples / samplesPerMs));
     return false;
   }
 
@@ -186,6 +165,7 @@ bool isModelSwitchCommand(const int16_t* pcm, size_t byteCount) {
   const std::unique_ptr<int16_t, decltype(&free)> frame(
       static_cast<int16_t*>(malloc(frameSamples * sizeof(int16_t))), free);
   if (!frame) {
+    Serial.println("Local voice command: could not allocate input frame.");
     return false;
   }
 
@@ -194,6 +174,7 @@ bool isModelSwitchCommand(const int16_t* pcm, size_t byteCount) {
   const size_t end = speech.end + tailMs * samplesPerMs;
   const size_t capturedEnd = std::min(end, sampleCount);
   multinet.clean(model);
+  bool timedOut = false;
   for (size_t offset = begin; offset < end; offset += frameSamples) {
     // SDK に渡す領域を分け、クラウドへ送る元の PCM は書き換えない。
     const size_t copied = offset < capturedEnd ? std::min(frameSamples, capturedEnd - offset) : 0;
@@ -204,14 +185,23 @@ bool isModelSwitchCommand(const int16_t* pcm, size_t byteCount) {
     const auto state = multinet.detect(model, frame.get());
     if (state == ESP_MN_STATE_DETECTED) {
       const auto* result = multinet.get_results(model);
-      // 命令に続いて別の言葉がある場合や、通常の質問の一部と一致した場合は送信へ進む。
-      return offset + frameSamples + endToleranceMs * samplesPerMs >= speech.end &&
-             result && result->num > 0 && result->command_id[0] == switchCommandId &&
-             result->prob[0] >= minCommandConfidence && matchesRawCommand(result->raw_string);
+      if (!result || result->num <= 0) {
+        Serial.println("Local voice command: detected without a candidate.");
+        return false;
+      }
+
+      // MultiNet の最上位候補が切り替え命令なら、その場で検出を確定する。
+      const bool matched = result->command_id[0] == switchCommandId;
+      Serial.printf("Local voice command: %s, id=%d, score=%.3f.\n",
+                    matched ? "matched" : "rejected", result->command_id[0], result->prob[0]);
+      return matched;
     }
     if (state == ESP_MN_STATE_TIMEOUT) {
+      timedOut = true;
       break;
     }
   }
+  Serial.printf("Local voice command: %s, speech=%u ms.\n", timedOut ? "timed out" : "no candidate",
+                (unsigned)(speechSamples / samplesPerMs));
   return false;
 }

@@ -17,7 +17,7 @@
 #define QWEN_RESPONSES_URL ""
 #endif
 
-constexpr char firmwareVersion[] = "1.6.0";
+constexpr char firmwareVersion[] = "1.6.1";
 
 // マイクの信号線は基板右側の上から WS、SCK、SD の順に並ぶ。
 constexpr int MIC_WS = 2;

@@ -30,6 +30,7 @@ constexpr char responseSchema[] = R"json({
  */
 void configureDoubaoRequest(JsonDocument& request, bool withMedia) {
   request["thinking"]["type"] = "disabled";
+  request["service_tier"] = "fast"; 
   if (withMedia) {
     // 方舟では画像と録音への回答形式を JSON Schema で指定する。
     auto format = request["text"]["format"];

@@ -161,11 +161,13 @@ bool switchModel(Preferences& nvs, bool persistent, Conversation& conversation) 
   }
 
   ModelReply received;
-  bool accepted = requestModelText(next, nextId, handoffInstructions, handoff, received, invalidId);
+  bool accepted = requestModelText(next, nextId, handoffInstructions, handoff, received, invalidId,
+                                   TextRequestPurpose::handoff);
   if (!accepted && invalidId) {
-    // 切り替え先の履歴が期限切れでも、受け取った要約で新しい会話を開始できる。
-    Serial.println("Target response ID is unavailable; retrying with the summary.");
-    accepted = requestModelText(next, "", handoffInstructions, handoff, received, invalidId);
+    // 切り替え先の履歴が使えない場合は、同じ要約で新しい会話を一度だけ試す。
+    Serial.println("Target history is unavailable; retrying with the same summary and no previous response ID.");
+    accepted = requestModelText(next, "", handoffInstructions, handoff, received, invalidId,
+                                TextRequestPurpose::handoff);
   }
   if (!accepted || (persistent && !saveConversation(nvs, next, received.id, currentId))) {
     return false;
@@ -215,15 +217,28 @@ void releaseQuestionMedia(camera_fb_t* image) {
 }
 
 /**
- * 一枚撮影してから録音する。ローカル命令なら素材を捨ててモデルを切り替える。
+ * Wi-Fi 接続中に一枚撮影してから録音する。ローカル命令なら素材を捨ててモデルを切り替える。
  * 質問の場合だけ写真と録音を送信し、得られた回答を豆包 TTS で再生する。
  */
 bool askModel(Preferences& nvs, bool persistent, Conversation& conversation, PcmReplayBuffer& replayAudio,
               bool& switching) {
+  // Wi-Fi に接続するまでは、撮影と録音を開始しない。
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("Question skipped: Wi-Fi is not connected.");
+    return false;
+  }
+
   // カメラと録音のバッファを確保する前に、ローカル認識器を準備する。
   prepareModelSwitchRecognizer();
-  // カメラが使えない場合やオフラインでも、ローカル命令の判定までは進める。
+  // 撮影に失敗した場合でも、録音からモデル切り替え命令を判定できる。
   auto* image = captureQuestionPhoto();
+  // 認識器の準備中や撮影中に切断された場合、写真を返却して録音を開始しない。
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("Question skipped: Wi-Fi disconnected before recording.");
+    releaseQuestionMedia(image);
+    return false;
+  }
+
   xTaskNotify(microTaskHandle, startRecording, eSetBits);
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 

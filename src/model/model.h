@@ -10,6 +10,12 @@ enum class ChatModel : uint8_t {
   qwen
 };
 
+/** 要約の生成と、切り替え先への要約の引き継ぎを区別する。 */
+enum class TextRequestPurpose : uint8_t {
+  summary,
+  handoff
+};
+
 /**
  * 音声合成とは独立に、対話モデルから返答と次回用の ID を受け取る。
  */
@@ -37,4 +43,5 @@ bool requestModelReply(ChatModel model, const uint8_t* jpeg, size_t jpegSize,
  * テキストのみのリクエストを送信し、回答と応答 ID を reply に格納する。
  */
 bool requestModelText(ChatModel model, const String& previousId, const char* instructions,
-                      const String& input, ModelReply& reply, bool& previousIdInvalid);
+                      const String& input, ModelReply& reply, bool& previousIdInvalid,
+                      TextRequestPurpose purpose = TextRequestPurpose::summary);
