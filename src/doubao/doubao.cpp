@@ -17,29 +17,12 @@ constexpr char arkAudioField[] = R"json("},{"type":"input_audio","audio_url":"da
 constexpr int ttsFinished = 20000000;
 constexpr size_t maxTtsEvent = 128 * 1024;
 
-constexpr char responseSchema[] = R"json({
-  "type":"object",
-  "properties":{"transcription":{"type":"string"},"answer":{"type":"string"}},
-  "required":["transcription","answer"],
-  "additionalProperties":false
-})json";
-
 /**
- * 火山方舟の対話リクエストに推論設定を追加する。
- * 画像と録音を送る場合は、文字起こしと回答の JSON Schema も指定する。
+ * 火山方舟の思考モードを無効にし、低遅延の推論を指定する。
  */
-void configureDoubaoRequest(JsonDocument& request, bool withMedia) {
+void configureDoubaoRequest(JsonDocument& request) {
   request["thinking"]["type"] = "disabled";
-  request["service_tier"] = "fast"; 
-  if (withMedia) {
-    // 方舟では画像と録音への回答形式を JSON Schema で指定する。
-    auto format = request["text"]["format"];
-    format["type"] = "json_schema";
-    format["name"] = "response";
-    format["strict"] = true;
-    // JSON Schema は完成済みの JSON として埋め込み、文字列としての再エンコードを避ける。
-    format["schema"] = serialized(responseSchema);
-  }
+  request["service_tier"] = "fast";
 }
 
 /**
@@ -144,7 +127,7 @@ bool playTtsResponse(HttpsPost& post, PcmStream& player, PcmReplayBuffer& replay
 }
 
 const ResponsesProvider doubaoResponses{
-    doubaoModel, arkResponsesUrl, doubaoApiKey, "", arkAudioField, configureDoubaoRequest
+    doubaoModel, arkResponsesUrl, doubaoApiKey, arkAudioField, configureDoubaoRequest
 };
 
 /**

@@ -14,22 +14,15 @@ namespace {
 constexpr char responseEnd[] = R"json("}]}]})json";
 constexpr size_t maxModelResponse = 64 * 1024;
 
-// 端末でも元の ai_server と同じ文字起こし・短い回答を要求する。
-constexpr char systemPrompt[] = R"prompt(端末はESP32S3ですから、回答をできるだけ短くせよ。
-以下のタスクを実行してください。
-1. 録音内のユーザーの発話を正確に文字起こししてください。
-   元の言語を保ち、写真から推測して発話内容を補わないでください。
-2. 録音内の質問に回答してください。
-   今回の録音でユーザーが質問した言語と同じ言語で回答してください。
-   必要に応じて写真を参照し、回答はできるだけ短くしてください。
-   現在の状況について聞かれたら、今回の写真だけを根拠に回答してください。
-   過去の写真は、ユーザーが明示的に振り返りや比較を求めた場合にのみ参照してください。
-   過去の写真を根拠に、今回の写真に写っていないものが今もそこにあると推測しないでください。
-3. 以下の2つのフィールドのみを含むJSONオブジェクトを返してください。
-   transcription：ユーザーの発話の文字起こし。
-   answer：あなたの回答。
-録音内に聞き取れる発話がない場合、transcriptionは空文字列とし、
-answerには、ユーザーにもう一度話してもらうよう促す内容を入れてください。)prompt";
+// 両モデルに植物鑑定の役割を与え、液晶表示と読み上げ用の短い中国語の回答を求める。
+constexpr char systemPrompt[] = R"prompt(
+端末はESP32S3ですから、回答をできるだけ短くせよ。
+无论用户使用哪种语言提问，都用中文回答。只输出适合直接朗读的纯文本正文。
+你是植物鉴定助手，主要鉴定植物种类，品种。
+最先根据最新的用户输入的图片和录音回答。
+1. 最新のユーザーメッセージに含まれる録音と写真を優先し、今回の録音内の質問に答えてください。
+   過去の会話や写真は、必要だけに応じて今回の質問の文脈を補うために参照する。
+2. 録音内に聞き取れる発話がない場合は、もう一度話すようユーザーに促してください。)prompt";
 
 /**
  * 録音したモノラルの 16 bit PCM を WAV として送るための、固定長ヘッダーを表す。
@@ -109,7 +102,7 @@ const ResponsesProvider& providerFor(ChatModel model) {
  * previousId が空でない場合だけ、その応答 ID を会話の継続に使う。
  */
 void setModelOptions(JsonDocument& request, const ResponsesProvider& provider, const String& previousId,
-                     const char* instructions, bool withMedia) {
+                     const char* instructions) {
   request["model"] = provider.modelId;
   request["store"] = true;
   request["instructions"] = instructions;
@@ -117,7 +110,7 @@ void setModelOptions(JsonDocument& request, const ResponsesProvider& provider, c
   if (previousId.length()) {
     request["previous_response_id"] = previousId;
   }
-  provider.configureRequest(request, withMedia);
+  provider.configureRequest(request);
 }
 
 /**
@@ -125,16 +118,15 @@ void setModelOptions(JsonDocument& request, const ResponsesProvider& provider, c
  */
 bool makeRequestPrefix(const ResponsesProvider& provider, const String& previousId, String& prefix) {
   JsonDocument options;
-  setModelOptions(options, provider, previousId, systemPrompt, true);
+  setModelOptions(options, provider, previousId, systemPrompt);
   if (options.overflowed() || serializeJson(options, prefix) != measureJson(options)) {
     return false;
   }
 
   // 大きな添付は JSON の残りを直接書き込み、Base64 全体をメモリに持たない。
   prefix.remove(prefix.length() - 1);
-  return prefix.concat(R"json(,"input":[{"role":"user","content":[)json") &&
-         prefix.concat(provider.mediaPrompt) &&
-         prefix.concat(R"json({"type":"input_image","image_url":"data:image/jpeg;base64,)json");
+  return prefix.concat(R"json(,"input":[{"role":"user","content":[)json"
+                       R"json({"type":"input_image","image_url":"data:image/jpeg;base64,)json");
 }
 
 /**
@@ -159,9 +151,9 @@ int readModelBody(HttpsPost& post, char* buffer) {
 
 /**
  * 完了済みの応答からアシスタントの出力テキストと、次回用の応答 ID を取り出す。
- * 構造化応答では JSON の answer を採用し、回答または ID が空の場合は false を返す。
+ * 回答本文と応答 ID のどちらかが空の場合は false を返す。
  */
-bool parseModelReply(JsonDocument& response, bool structured, ModelReply& reply) {
+bool parseModelReply(JsonDocument& response, ModelReply& reply) {
   if (response["status"] != "completed") {
     return false;
   }
@@ -182,15 +174,8 @@ bool parseModelReply(JsonDocument& response, bool structured, ModelReply& reply)
     }
   }
 
-  if (structured) {
-    JsonDocument fields;
-    if (deserializeJson(fields, output)) {
-      return false;
-    }
-    reply.text = fields["answer"] | "";
-  } else {
-    reply.text = std::move(output);
-  }
+  // 通常の回答も会話の引き継ぎも、output_text をそのまま本文として使う。
+  reply.text = std::move(output);
   reply.text.trim();
   reply.id = response["id"] | "";
   return reply.text.length() && reply.id.length();
@@ -217,7 +202,7 @@ bool openModelRequest(HttpsPost& post, const ResponsesProvider& provider, const 
  * 失敗時はエラーを記録し、前回 ID で履歴を継続できない場合に再試行用フラグを立てる。
  */
 bool readModelReply(HttpsPost& post, ChatModel model, const String& previousId,
-                    bool structured, ModelReply& reply, bool& previousIdInvalid, bool isHandoff = false) {
+                    ModelReply& reply, bool& previousIdInvalid) {
   const int status = post.responseStatus();
   if (status < 0) {
     return false;
@@ -246,13 +231,9 @@ bool readModelReply(HttpsPost& post, ChatModel model, const String& previousId,
     const char* code = error["code"] | (response["code"] | (error["type"] | ""));
     const char* param = error["param"] | (response["param"] | "");
     const char* message = error["message"] | (response["message"] | (error | ""));
-    // 千問へのテキスト引き継ぎでメディア取得に失敗した場合は、前回の履歴に含まれる添付を外して再試行する。
-    const bool qwenHandoffMediaUnavailable = isHandoff && model == ChatModel::qwen && status == 400 &&
-                                             strcmp(code, "InvalidParameter") == 0 &&
-                                             strstr(message, "Failed to download multimodal content") != nullptr;
     // 前回 ID がある場合だけ、利用できない履歴を外して再試行できる。
     previousIdInvalid = previousId.length() && (status == 400 || status == 404) &&
-                        (qwenHandoffMediaUnavailable || strcmp(param, "previous_response_id") == 0 ||
+                        (strcmp(param, "previous_response_id") == 0 ||
                          strstr(message, "previous_response_id") != nullptr ||
                          strstr(message, previousId.c_str()) != nullptr ||
                          strstr(code, "ResponseNotFound") != nullptr ||
@@ -270,7 +251,7 @@ bool readModelReply(HttpsPost& post, ChatModel model, const String& previousId,
     return false;
   }
 
-  if (!parseModelReply(response, structured, reply)) {
+  if (!parseModelReply(response, reply)) {
     Serial.printf("%s response has no completed answer or response ID.\n", chatModelId(model));
     return false;
   }
@@ -320,21 +301,20 @@ bool requestModelReply(ChatModel model, const uint8_t* jpeg, size_t jpegSize,
       !post.write(responseEnd, sizeof(responseEnd) - 1)) {
     return false;
   }
-  return readModelReply(post, model, previousId, true, reply, previousIdInvalid);
+  return readModelReply(post, model, previousId, reply, previousIdInvalid);
 }
 
 /**
  * 要約や引き継ぎに使うテキストのみの Responses リクエストを送り、回答と応答 ID を受け取る。
- * previousId があれば履歴を関連付け、拒否時は呼び出し元へ再試行の判定材料を返す。
+ * 要約時だけ元の会話の応答 ID を指定する。
  */
 bool requestModelText(ChatModel model, const String& previousId, const char* instructions,
-                      const String& input, ModelReply& reply, bool& previousIdInvalid,
-                      TextRequestPurpose purpose) {
+                      const String& input, ModelReply& reply) {
   const auto& provider = providerFor(model);
-  previousIdInvalid = false;
+  bool previousIdInvalid = false;
   // 引き継ぎは撮影や録音を行わず、テキストだけの Responses リクエストで処理する。
   JsonDocument request;
-  setModelOptions(request, provider, previousId, instructions, false);
+  setModelOptions(request, provider, previousId, instructions);
   request["input"] = input;
   String body;
   if (request.overflowed() || serializeJson(request, body) != measureJson(request)) {
@@ -346,6 +326,5 @@ bool requestModelText(ChatModel model, const String& previousId, const char* ins
       !post.write(body.c_str(), body.length())) {
     return false;
   }
-  return readModelReply(post, model, previousId, false, reply, previousIdInvalid,
-                        purpose == TextRequestPurpose::handoff);
+  return readModelReply(post, model, previousId, reply, previousIdInvalid);
 }

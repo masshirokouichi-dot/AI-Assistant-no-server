@@ -9,10 +9,9 @@ struct ResponsesProvider {
   const char* modelId;
   const char* url;
   const char* apiKey;
-  const char* mediaPrompt;
   const char* audioField;
   /**
-   * 提供元別の設定をリクエストへ書き加えるコールバック。withMedia は添付の有無を示す。
+   * 提供元ごとの推論設定をリクエストに追加する。
    */
-  void (*configureRequest)(JsonDocument& request, bool withMedia);
+  void (*configureRequest)(JsonDocument& request);
 };
