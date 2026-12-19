@@ -10,8 +10,8 @@ constexpr char setupSsid[] = "AI-Assistant-Setup";
 constexpr char setupPassword[] = "esp32setup";
 constexpr char networkKey[] = "network";
 // 保存済み Wi-Fi の再試行間隔と、設定ページの入力確認は別に管理する。
-constexpr unsigned long reconnectIntervalMs = 15000;
-constexpr unsigned long provisioningConnectTimeoutMs = 15000;
+constexpr unsigned long reconnectIntervalMs = 10000;
+constexpr unsigned long provisioningConnectTimeoutMs = 10000;
 // AP を閉じる前にブラウザーが完了表示を取得する時間を設ける。
 constexpr unsigned long showSuccessMs = 3000;
 

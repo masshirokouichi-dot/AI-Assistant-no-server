@@ -345,7 +345,7 @@ void httpTask(void*) {
       }
       notifyToLed(success ? MODEL_SWITCH_SUCCEEDED : MODEL_SWITCH_FAILED);
       // 結果の点灯が終わるまで、次のボタン操作を待つ。
-      vTaskDelay(pdMS_TO_TICKS(modelSwitchResultMs) + 1);
+      vTaskDelay(pdMS_TO_TICKS(modelSwitchResultMs(success)) + 1);
     } else {
       notifyToLed(success ? LED_OFF : HTTP_FAILED);
     }

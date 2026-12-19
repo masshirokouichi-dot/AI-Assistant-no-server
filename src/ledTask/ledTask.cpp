@@ -55,11 +55,11 @@ void ledTask(void* pvParameters) {
       displayedWifiState = currentWifiState;
     }
     if (status == MODEL_SWITCH_SUCCEEDED || status == MODEL_SWITCH_FAILED) {
-      // Wi-Fi 切断が原因の失敗も 1 秒間表示してから、通常の表示へ戻す。
+      // Wi-Fi 切断時も切り替え結果を優先してから通常の表示へ戻す。
       const TickType_t elapsed = now - statusStartedAt;
-      const TickType_t duration = pdMS_TO_TICKS(modelSwitchResultMs);
+      const bool success = status == MODEL_SWITCH_SUCCEEDED;
+      const TickType_t duration = pdMS_TO_TICKS(modelSwitchResultMs(success));
       if (elapsed < duration) {
-        const bool success = status == MODEL_SWITCH_SUCCEEDED;
         rgbLedWrite(RGBLedPin, success ? 0 : 255, success ? 255 : 0, 0);
         waitTicks = duration - elapsed;
         continue;

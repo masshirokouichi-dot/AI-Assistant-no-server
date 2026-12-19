@@ -11,7 +11,13 @@ extern TaskHandle_t microTaskHandle;
 
 // 各ボタンで共通のチャタリング防止間隔。
 constexpr unsigned long debounceInterval = 500;
-constexpr uint32_t modelSwitchResultMs = 1000;
+
+/**
+ * モデル切り替え結果の点灯時間をミリ秒で返す。
+ */
+constexpr uint32_t modelSwitchResultMs(bool success) {
+  return success ? 1000 : 3000;
+}
 
 /**
  * LED タスクへ渡す表示状態。
