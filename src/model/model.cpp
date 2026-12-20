@@ -20,6 +20,7 @@ constexpr char systemPrompt[] = R"prompt(
 无论用户使用哪种语言提问，都用中文回答。只输出适合直接朗读的纯文本正文。
 你是植物鉴定助手，主要鉴定植物种类，品种。
 最先根据最新的用户输入的图片和录音回答。
+输出只能用一段，不可分段。输出不能用除“，”“。”(逗号，句号)以外的标点符号。
 1. 最新のユーザーメッセージに含まれる録音と写真を優先し、今回の録音内の質問に答えてください。
    過去の会話や写真は、必要だけに応じて今回の質問の文脈を補うために参照する。
 2. 録音内に聞き取れる発話がない場合は、もう一度話すようユーザーに促してください。)prompt";
@@ -202,8 +203,10 @@ bool openModelRequest(HttpsPost& post, const ResponsesProvider& provider, const 
  * 失敗時はエラーを記録し、前回 ID で履歴を継続できない場合に再試行用フラグを立てる。
  */
 bool readModelReply(HttpsPost& post, ChatModel model, const String& previousId,
-                    ModelReply& reply, bool& previousIdInvalid) {
+                    ModelReply& reply, bool& retryWithoutHistory) {
   const int status = post.responseStatus();
+  // 履歴付きの千問リクエストは、エラー本文の形式に関係なく HTTP 400 で再試行する。
+  retryWithoutHistory = model == ChatModel::qwen && previousId.length() && status == 400;
   if (status < 0) {
     return false;
   }
@@ -232,7 +235,7 @@ bool readModelReply(HttpsPost& post, ChatModel model, const String& previousId,
     const char* param = error["param"] | (response["param"] | "");
     const char* message = error["message"] | (response["message"] | (error | ""));
     // 前回 ID がある場合だけ、利用できない履歴を外して再試行できる。
-    previousIdInvalid = previousId.length() && (status == 400 || status == 404) &&
+    retryWithoutHistory |= previousId.length() && (status == 400 || status == 404) &&
                         (strcmp(param, "previous_response_id") == 0 ||
                          strstr(message, "previous_response_id") != nullptr ||
                          strstr(message, previousId.c_str()) != nullptr ||
@@ -276,13 +279,13 @@ bool chatModelConfigured(ChatModel model) {
 
 /**
  * 画像と録音を選択したモデルへストリーミング送信し、回答と次の応答 ID を受け取る。
- * 録音は 16 bit PCM のバイト数を受け取り、必要に応じて呼び出し元へ前回 ID の拒否を知らせる。
+ * 録音は 16 bit PCM のバイト数を受け取り、履歴なしでの再試行が必要かを返す。
  */
 bool requestModelReply(ChatModel model, const uint8_t* jpeg, size_t jpegSize,
                        const int16_t* pcm, size_t pcmSize, const String& previousId,
-                       ModelReply& reply, bool& previousIdInvalid) {
+                       ModelReply& reply, bool& retryWithoutHistory) {
   const auto& provider = providerFor(model);
-  previousIdInvalid = false;
+  retryWithoutHistory = false;
   String prefix;
   if (!jpegSize || !pcmSize || pcmSize % sizeof(int16_t) || !makeRequestPrefix(provider, previousId, prefix)) {
     Serial.println("Could not prepare model request.");
@@ -301,7 +304,7 @@ bool requestModelReply(ChatModel model, const uint8_t* jpeg, size_t jpegSize,
       !post.write(responseEnd, sizeof(responseEnd) - 1)) {
     return false;
   }
-  return readModelReply(post, model, previousId, reply, previousIdInvalid);
+  return readModelReply(post, model, previousId, reply, retryWithoutHistory);
 }
 
 /**
@@ -311,7 +314,7 @@ bool requestModelReply(ChatModel model, const uint8_t* jpeg, size_t jpegSize,
 bool requestModelText(ChatModel model, const String& previousId, const char* instructions,
                       const String& input, ModelReply& reply) {
   const auto& provider = providerFor(model);
-  bool previousIdInvalid = false;
+  bool retryWithoutHistory = false;
   // 引き継ぎは撮影や録音を行わず、テキストだけの Responses リクエストで処理する。
   JsonDocument request;
   setModelOptions(request, provider, previousId, instructions);
@@ -326,5 +329,5 @@ bool requestModelText(ChatModel model, const String& previousId, const char* ins
       !post.write(body.c_str(), body.length())) {
     return false;
   }
-  return readModelReply(post, model, previousId, reply, previousIdInvalid);
+  return readModelReply(post, model, previousId, reply, retryWithoutHistory);
 }

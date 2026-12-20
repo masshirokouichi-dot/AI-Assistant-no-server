@@ -264,18 +264,21 @@ bool askModel(Preferences& nvs, bool persistent, Conversation& conversation, Pcm
     notifyToLed(HTTP_WAITING);
     // 青色は録音中ではなく、回答音声を待つ段階に対応する。
     Serial.printf("Sending photo and recording to %s...\n", chatModelId(model));
-    // 前回 ID が拒否された場合だけ、撮影済みの画像と録音を再送する。
-    bool previousIdInvalid;
+    // 撮影済みの画像と録音を使い、必要な場合だけ履歴なしで一度再送する。
+    bool retryWithoutHistory;
     success = requestModelReply(model, image->buf, image->len, recordedPcm, recordedBytes,
-                                previousId, reply, previousIdInvalid);
-    if (previousIdInvalid) {
-      Serial.println("Previous response ID is unavailable; starting a new conversation.");
-      previousId = "";
-      if (persistent) {
-        saveConversation(nvs, model, previousId, conversationId(conversation, otherModel(model)));
+                                previousId, reply, retryWithoutHistory);
+    if (retryWithoutHistory) {
+      Serial.println("Retrying once without previous_response_id.");
+      // 千問の HTTP 400 だけでは ID の失効を断定できないため、成功時にのみ更新する。
+      if (model == ChatModel::doubao) {
+        previousId = "";
+        if (persistent) {
+          saveConversation(nvs, model, previousId, conversationId(conversation, otherModel(model)));
+        }
       }
       success = requestModelReply(model, image->buf, image->len, recordedPcm, recordedBytes,
-                                  previousId, reply, previousIdInvalid);
+                                  "", reply, retryWithoutHistory);
     }
   }
 

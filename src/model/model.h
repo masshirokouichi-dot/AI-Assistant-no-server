@@ -32,7 +32,7 @@ bool chatModelConfigured(ChatModel model);
  */
 bool requestModelReply(ChatModel model, const uint8_t* jpeg, size_t jpegSize,
                        const int16_t* pcm, size_t pcmSize, const String& previousId,
-                       ModelReply& reply, bool& previousIdInvalid);
+                       ModelReply& reply, bool& retryWithoutHistory);
 /**
  * テキストのみのリクエストを送信し、回答と応答 ID を reply に格納する。
  */
